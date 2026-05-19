@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
-import { auth, db} from './firebase';
+import { useState, useEffect, useRef } from 'react';
+import { auth, db } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { BrowserRouter as Router, Routes, Route, Navigate, Link, useNavigate } from 'react-router-dom';
-import { collection, query, doc, getDoc, getDocs, orderBy, limit, where } from 'firebase/firestore';
+import { collection, query, doc, getDoc, getDocs, orderBy, limit, where, getCountFromServer } from 'firebase/firestore';
 
 // --- Import Components ---
 import Register from './Register';
@@ -23,6 +23,7 @@ import LeagueManagement from './LeagueManagement';
 import SeasonManagement from './SeasonManagement';
 import CaptainDashboard from './CaptainDashboard';
 import defaultPortrait from './images/player-portrait-stats.png';
+import favclubs from './images/fav-clubs.png';
 
 // --- Team Names from League Table ---
 const LEAGUE_TEAMS = Array.from({ length: 16 }, (_, i) => `TEAM ${i + 1}`);
@@ -79,6 +80,40 @@ const getRecentResults = () => {
   ];
 };
 
+const CountUpNumber = ({ endValue, duration = 1200 }) => {
+  const [currentValue, setCurrentValue] = useState(0);
+  const ref = useRef(0);
+
+  useEffect(() => {
+    if (endValue === 0) {
+      setCurrentValue(0);
+      return;
+    }
+
+    const start = ref.current;
+    const incrementTime = 10; // ms per increment
+    const totalIncrements = duration / incrementTime;
+    const incrementAmount = (endValue - start) / totalIncrements;
+
+    let startTime = null;
+
+    const animate = (timestamp) => {
+      if (!startTime) startTime = timestamp;
+      const progress = timestamp - startTime;
+      const newCurrentValue = Math.min(endValue, start + incrementAmount * (progress / incrementTime));
+
+      setCurrentValue(Math.floor(newCurrentValue));
+      ref.current = newCurrentValue;
+
+      if (progress < duration) requestAnimationFrame(animate);
+      else setCurrentValue(endValue);
+    };
+    requestAnimationFrame(animate);
+  }, [endValue, duration]);
+
+  return <>{currentValue}</>;
+};
+
 // --- Sub-Component: Home ---
 function Home() {
   const navigate = useNavigate();
@@ -90,6 +125,7 @@ function Home() {
   const [topStats, setTopStats] = useState({
     goals: [], assists: [], shots: [], passes: [], tackles: [], cleansheets: []
   });
+  const [globalStats, setGlobalStats] = useState({ players: 0, teams: 0 });
   const [currentSeason, setCurrentSeason] = useState(null);
   const [currentLeague, setCurrentLeague] = useState(null);
 
@@ -111,6 +147,14 @@ function Home() {
       try {
         setLoadingTable(true);
         setLoadingMatches(true);
+
+        const playersCountSnap = await getCountFromServer(collection(db, "players"));
+        const teamsCountSnap = await getCountFromServer(query(collection(db, "clubs"), where("status", "==", "active")));
+        
+        setGlobalStats({
+          players: playersCountSnap.data().count,
+          teams: teamsCountSnap.data().count
+        });
 
         // 1. Fetch Active Season & League
         const seasonQ = query(collection(db, "seasons"), orderBy("createdAt", "desc"), limit(1));
@@ -304,10 +348,10 @@ function Home() {
   const logos = ['LOGO 1', 'LOGO 2', 'LOGO 3', 'LOGO 4', 'LOGO 1', 'LOGO 2', 'LOGO 3', 'LOGO 4']; // Loop for continuous display
 
   return (
-    <div className="min-h-screen bg-neutral-highest font-sans text-white overflow-x-hidden">
-      <div className="relative flex justify-center">
+    <div className="min-h-screen font-sans text-white overflow-x-hidden">
+      <> {/* Changed from div to fragment */}
         {/* --- LEFT SPONSOR SIDEBAR --- */}
-        {/* <aside className="hidden xl:flex flex-col w-32 fixed left-4 top-40 overflow-hidden h-screen pointer-events-none">
+        {/* <aside className="hidden xl:flex flex-col w-32 fixed left-4 top-40 overflow-hidden h-screen pointer-events-none z-20">
           <div className="flex flex-col space-y-2 animate-scrollUp">
             {logos.map((logo, i) => (
               <div
@@ -320,7 +364,74 @@ function Home() {
           </div>
         </aside> */}
 
-        <main className="container mx-auto py-8 px-4 lg:px-0 max-w-7xl">
+        {/* --- VIDEO BACKGROUND LAYER --- */}
+        <div className="fixed inset-0 w-full h-full overflow-hidden z-0">
+          <video
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="w-full h-full object-cover opacity-40 animate-fade-in"
+            preload="auto"
+          >
+            {/* <source src="/videos/hero-bg.webm" type="video/webm" /> */}
+            <source src="/videos/0519.mp4" type="video/mp4" />
+            Your browser does not support the video tag.
+          </video>
+          
+          {/* แผ่นกรองสี (Overlay) */}
+          <div className="absolute inset-0 bg-gradient-to-b from-neutral-highest/20 via-neutral-highest/60 to-neutral-highest z-10"></div>
+        </div>
+
+        <main className="container mx-auto pt-20 pb-8 px-4 lg:px-0 max-w-7xl relative z-10">
+        <div className="text-center my-12 md:my-16">
+          <img src={favclubs} alt="EAFC THAILAND CLUB" className="w-24 md:w-32 mx-auto mb-6 drop-shadow-2xl animate-fade-in" />
+          <h1 className="text-4xl md:text-6xl font-black tracking-wider uppercase drop-shadow-lg">
+            EAFC THAILAND CLUB
+          </h1>
+          <p className="text-neutral-400 mt-4 text-sm md:text-base uppercase tracking-wide truncate">
+            Match management elevates every match in Proclub mode on PS5, Xbox and PC.
+          </p>
+
+          <div className="mt-8 flex flex-wrap justify-center gap-4">
+            <button 
+              onClick={() => navigate('/register')}
+              className="bg-white text-black font-bold px-6 py-2.5 rounded border border-white hover:bg-transparent hover:text-white transition duration-300 text-sm uppercase"
+            >
+              Register
+            </button>
+            <button 
+              onClick={() => navigate('/transfers')}
+              className="bg-transparent text-white font-bold px-6 py-2.5 rounded border border-white hover:bg-white hover:text-black transition duration-300 text-sm uppercase"
+            >
+              Transfers
+            </button>
+            <button 
+              onClick={() => navigate('/clubs')}
+              className="bg-transparent text-white font-bold px-6 py-2.5 rounded border border-white hover:bg-white hover:text-black transition duration-300 text-sm uppercase"
+            >
+              League/Team
+            </button>
+          </div>
+
+          <div className="mt-12 flex flex-col items-center justify-center gap-6 md:gap-10">
+            <div className="flex flex-col sm:flex-row gap-8 sm:gap-16 text-center">
+              <div>
+                <h2 className="text-4xl md:text-5xl font-black text-red-600 tracking-tight drop-shadow">
+                  {loadingTable ? "..." : <CountUpNumber endValue={globalStats.players} />} <span className="text-lg font-bold text-white ml-1">PLAYERS</span>
+                </h2>
+              </div>
+
+              <div className="hidden sm:block w-[1px] bg-neutral-700 h-12 my-auto"></div>
+
+              <div>
+                <h2 className="text-4xl md:text-5xl font-black text-red-600 tracking-tight drop-shadow">
+                  {loadingTable ? "..." : <CountUpNumber endValue={globalStats.teams} />} <span className="text-lg font-bold text-white ml-1">TEAMS</span>
+                </h2>
+              </div>
+            </div>
+          </div>
+        </div>
           <div className="space-y-16">
             {/* SECTION: Matches & Table */}
             <div className="flex flex-col lg:flex-row gap-8">
@@ -593,7 +704,7 @@ function Home() {
         </main>
 
         {/* --- RIGHT SPONSOR SIDEBAR --- */}
-        {/* <aside className="hidden xl:flex flex-col w-32 fixed right-4 top-40 overflow-hidden h-screen pointer-events-none">
+        {/* <aside className="hidden xl:flex flex-col w-32 fixed right-4 top-40 overflow-hidden h-screen pointer-events-none z-20">
           <div className="flex flex-col space-y-2 animate-scrollUp">
             {logos.map((logo, i) => (
               <div
@@ -605,7 +716,7 @@ function Home() {
             ))}
           </div>
         </aside> */}
-      </div>
+      </> {/* Changed from div to fragment */}
     </div>
 );
 }
@@ -675,27 +786,27 @@ function App() {
         </main>
 
         {/* --- PARTNERS SECTION --- */}
-        <div className="py-10 border-t border-gray-200 text-center">
-          <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-[0.4em] mb-6">
+        <div className="py-10 border-t border-gray-200 text-center relative z-10">
+          <h4 className="text-[10px] font-black text-neutral-200 uppercase tracking-[0.4em] mb-6">
             OFFICIAL PARTNERS OF THE EAFC CLUB Thailand
           </h4>
-          <div className="flex flex-wrap justify-center gap-12 opacity-30 grayscale hover:grayscale-0 transition-all duration-500">
-            <div className="w-24 h-12 bg-gray-400 rounded flex items-center justify-center font-bold text-white">
+          <div className="flex flex-wrap justify-center gap-6 sm:gap-12 opacity-40 grayscale hover:opacity-100 hover:grayscale-0 transition-all duration-500">
+            <div className="w-24 h-12 bg-neutral-800 rounded border border-neutral-700 flex items-center justify-center font-bold text-neutral-200 text-xs tracking-wider shadow-inner">
               LOGO 1
             </div>
-            <div className="w-24 h-12 bg-gray-400 rounded flex items-center justify-center font-bold text-white">
+            <div className="w-24 h-12 bg-neutral-800 rounded border border-neutral-700 flex items-center justify-center font-bold text-neutral-200 text-xs tracking-wider shadow-inner">
               LOGO 2
             </div>
-            <div className="w-24 h-12 bg-gray-400 rounded flex items-center justify-center font-bold text-white">
+            <div className="w-24 h-12 bg-neutral-800 rounded border border-neutral-700 flex items-center justify-center font-bold text-neutral-200 text-xs tracking-wider shadow-inner">
               LOGO 3
             </div>
-            <div className="w-24 h-12 bg-gray-400 rounded flex items-center justify-center font-bold text-white">
+            <div className="w-24 h-12 bg-neutral-800 rounded border border-neutral-700 flex items-center justify-center font-bold text-neutral-200 text-xs tracking-wider shadow-inner">
               LOGO 4
             </div>
           </div>
         </div>
 
-        <footer className="py-10 text-center text-gray-400 text-[10px] font-bold uppercase tracking-[0.2em] border-t">
+        <footer className="py-10 text-center text-neutral-200 text-[10px] font-bold uppercase tracking-[0.2em] border-t relative z-10">
           © 2026 EAFC CLUB THAILAND - Pro Clubs Community
         </footer>
       </div>

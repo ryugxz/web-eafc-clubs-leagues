@@ -3,6 +3,7 @@ import { signOut } from 'firebase/auth';
 import { auth } from '../firebase';
 import { Menu, X, LogOut, UserCircle, ShieldCheck } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
+import logoEtc from '../images/logo-etc.png';
 
 function Navbar({ user }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -46,8 +47,8 @@ function Navbar({ user }) {
           </button>
 
           {/* Left Side: Branding (Moved to Left) */}
-          <Link to="/" className="text-xl md:text-2xl font-black uppercase tracking-tighter cursor-pointer whitespace-nowrap text-white">
-            EAFC <span className="text-red-600">TH</span>AILAND <span className="hidden sm:inline">CLUB</span>
+          <Link to="/" className="flex items-center gap-2 cursor-pointer group">
+            <img src={logoEtc} alt="EAFC THAILAND CLUB" className="h-8 md:h-10 w-auto object-contain transition-transform group-hover:scale-110" />
           </Link>
 
           {/* Center: Desktop Link (Moved to Center) */}
