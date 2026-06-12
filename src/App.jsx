@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { auth, db } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { BrowserRouter as Router, Routes, Route, Navigate, Link, useNavigate } from 'react-router-dom';
@@ -122,6 +122,15 @@ function Home() {
   const [recentResults, setRecentResults] = useState([]);
   const [loadingTable, setLoadingTable] = useState(true);
   const [loadingMatches, setLoadingMatches] = useState(true)
+  const [clubs, setClubs] = useState([]);
+
+  const clubsMap = useMemo(() => {
+    return clubs.reduce((acc, club) => {
+      acc[club.id] = club;
+      return acc;
+    }, {});
+  }, [clubs]);
+
   const [topStats, setTopStats] = useState({
     goals: [], assists: [], shots: [], passes: [], tackles: [], cleansheets: []
   });
@@ -156,7 +165,7 @@ function Home() {
           teams: teamsCountSnap.data().count
         });
 
-        // 1. Fetch Active Season & League
+        // Fetch Active Season & League
         const seasonQ = query(collection(db, "seasons"), orderBy("createdAt", "desc"), limit(1));
         const seasonSnap = await getDocs(seasonQ);
         let activeSeasonId = null;
@@ -176,31 +185,39 @@ function Home() {
           }
         }
 
-        // 2. ดึงข้อมูล Clubs และสร้าง Map เริ่มต้น
-        // (ถ้ามี activeSeasonId ให้กรองเฉพาะสโมสรใน Season นั้น เพื่อความแม่นยำ)
-        const clubsQ = activeSeasonId 
-            ? query(collection(db, "clubs"), where("seasonId", "==", activeSeasonId))
-            : collection(db, "clubs");
-            
-        const clubsSnapshot = await getDocs(clubsQ);
-        const clubsMap = {};
-        clubsSnapshot.docs.forEach(doc => {
-            const data = doc.data();
-            clubsMap[doc.id] = {
-                id: doc.id,
-                nameEn: data.nameEn || data.name || "Unknown Team",
-                logo: data.logoUrl || data.logo,
+        // ดึงข้อมูล Clubs (ชื่อ/โลโก้ ล่าสุด)
+        const allClubsSnap = await getDocs(collection(db, "clubs"));
+        const allClubsList = allClubsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        setClubs(allClubsList);
+
+        // Fetch all players to sync latest names in stats
+        const allPlayersSnap = await getDocs(collection(db, "players"));
+        const playersMap = {};
+        allPlayersSnap.docs.forEach(doc => {
+            const d = doc.data();
+            playersMap[doc.id] = d.psnID || d.eagameID || d.displayName || "Unknown";
+        });
+
+        // สร้าง Map สำหรับตารางคะแนน (กรองตาม Season ถ้ามี)
+        const standingsClubsMap = {};
+        allClubsList.forEach(c => {
+          if (!activeSeasonId || c.seasonId === activeSeasonId) {
+            standingsClubsMap[c.id] = {
+                id: c.id,
+                nameEn: c.nameEn || c.name || "Unknown Team",
+                logo: c.logoUrl || c.logo,
                 played: 0, won: 0, drawn: 0, lost: 0,
                 gf: 0, ga: 0, gd: 0, points: 0
             };
+          }
         });
 
-        // 3. ดึงข้อมูล Matches ทั้งหมด
+        // ดึงข้อมูล Matches ทั้งหมด
         const q = query(collection(db, "matches"), orderBy("matchDate", "desc"));
         const snapshot = await getDocs(q);
         const allMatches = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         
-        // 4. คำนวณตารางคะแนนจาก Matches
+        // คำนวณตารางคะแนนจาก Matches
         allMatches.forEach(match => {
              // กรองเฉพาะ Match ใน Season ปัจจุบัน (ถ้ามี) และต้องมีผลการแข่งขันแล้ว
              if (activeSeasonId && match.seasonId !== activeSeasonId) return;
@@ -213,8 +230,8 @@ function Home() {
              if (isNaN(hScore) || isNaN(aScore)) return;
 
              // อัปเดตทีมเหย้า
-             if (clubsMap[match.homeTeamId]) {
-                 const h = clubsMap[match.homeTeamId];
+             if (standingsClubsMap[match.homeTeamId]) {
+                 const h = standingsClubsMap[match.homeTeamId];
                  h.played++;
                  h.gf += hScore;
                  h.ga += aScore;
@@ -225,8 +242,8 @@ function Home() {
              }
 
              // อัปเดตทีมเยือน
-             if (clubsMap[match.awayTeamId]) {
-                 const a = clubsMap[match.awayTeamId];
+             if (standingsClubsMap[match.awayTeamId]) {
+                 const a = standingsClubsMap[match.awayTeamId];
                  a.played++;
                  a.gf += aScore;
                  a.ga += hScore;
@@ -238,33 +255,53 @@ function Home() {
         });
 
         // แปลง Map เป็น Array และเรียงลำดับ
-        const standingsData = Object.values(clubsMap).sort((a, b) => {
+        const standingsData = Object.values(standingsClubsMap).sort((a, b) => {
             if (b.points !== a.points) return b.points - a.points;
             if (b.gd !== a.gd) return b.gd - a.gd;
             return b.gf - a.gf;
         });
         setStandings(standingsData);
 
-        // Recent Results: Finished OR Updated (มีคะแนนแล้ว)
-        const results = allMatches.filter(m => m.status === 'finished' || m.updatedAt);
+        // แยกและจัดการ Results (แมตช์ที่แข่งจบและมีผลแล้ว)
+        const results = allMatches.filter(m => {
+          // กรองเฉพาะซีซั่นปัจจุบัน
+          if (activeSeasonId && m.seasonId !== activeSeasonId) return false;
+          
+          // แมตช์ที่จบแล้ว เช็ก status เป็น finished 
+          // ถ้าระบบยังคาเป็น scheduled แต่มีการบันทึกคะแนน/อัปเดตไปแล้ว (เช่น มี updatedAt)
+          return m.status === 'finished' || m.status === 'completed' || m.updatedAt;
+        });
+
         const formattedResults = results.slice(0, 10).map(m => ({
           ...m,
           displayDate: formatMatchDate(m.matchDate)
         }));
         setRecentResults(formattedResults);
-
-        // Schedule: Scheduled AND Not Updated (ยังไม่มีคะแนน) AND Future/Today
-        // กรองเอาเฉพาะแมตช์ที่ไม่ได้อยู่ใน Results และยังไม่แข่ง (หรือแข่งวันนี้)
+        
+        // แยกแยะและจัดการ Match Schedule (แมตช์ที่ยังไม่แข่งขัน)
         const resultIds = new Set(results.map(r => r.id));
-        const now = new Date();
-        now.setHours(0, 0, 0, 0); // Reset time to compare dates easily
 
-        const schedule = allMatches
-          .filter(m => !resultIds.has(m.id) && m.matchDate?.seconds * 1000 >= now.getTime())
-          .sort((a, b) => a.matchDate.seconds - b.matchDate.seconds) // เรียงวันที่น้อยไปมาก (ใกลัแข่งสุดขึ้นก่อน)
+        const schedule = allMatches.filter(m => {
+          // กรองเฉพาะซีซั่นปัจจุบัน 
+          if (activeSeasonId && m.seasonId !== activeSeasonId) return false;
+
+          // ต้องไม่อยู่ในลิสต์ที่แข่งเสร็จไปแล้วข้างบน
+          if (resultIds.has(m.id)) return false;
+
+          // แมตช์ที่ยังไม่แข่ง: สถานะต้องเป็น scheduled หรือ pending
+          // และตรวจสอบเพื่อความชัวร์ว่ายังไม่มีฟิลด์ updatedAt ผูกอยู่
+          return (m.status === 'scheduled' || m.status === 'pending') && !m.updatedAt;
+        });
+
+        // เรียงลำดับจากแมตช์ที่กำลังจะแข่งเร็วที่สุด (เรียงตาม round หรือ matchDate จากน้อยไปมาก)
+        const sortedSchedule = schedule
+          .sort((a, b) => {
+            if (a.round !== b.round) return a.round - b.round; // เรียงตามนัดที่ (Round) ก่อน
+            return (a.matchDate?.seconds || 0) - (b.matchDate?.seconds || 0);
+          })
           .slice(0, 10);
 
-        const formattedMatches = schedule.map(m => ({
+        const formattedMatches = sortedSchedule.map(m => ({
           ...m,
           displayDate: formatMatchDate(m.matchDate),
           displayTime: formatMatchTime(m.matchDate)
@@ -276,15 +313,14 @@ function Home() {
         allMatches.forEach(match => {
             // Filter stats to current season only if activeSeasonId is found
             if ((match.status === 'finished' || match.updatedAt) && (!activeSeasonId || match.seasonId === activeSeasonId)) {
-                const processLineup = (lineup, teamLogo, teamName) => {
+                const processLineup = (lineup, teamId) => {
                     if (!lineup) return;
                     lineup.forEach(p => {
                         if (!playerStats[p.playerId]) {
                             playerStats[p.playerId] = {
                                 id: p.playerId,
-                                name: p.name,
-                                teamLogo: teamLogo,
-                                teamName: teamName,
+                                name: playersMap[p.playerId] || p.name,
+                                teamId: teamId,
                                 photo: p.photo,
                                 goals: 0, assists: 0, shots: 0, passes: 0, tackles: 0, cleansheets: 0
                             };
@@ -299,8 +335,8 @@ function Home() {
                         s.cleansheets += parseInt(stats.cleanSheet || 0);
                     });
                 };
-                processLineup(match.homeLineup, match.homeLogo, match.homeTeamName);
-                processLineup(match.awayLineup, match.awayLogo, match.awayTeamName);
+                processLineup(match.homeLineup, match.homeTeamId);
+                processLineup(match.awayLineup, match.awayTeamId);
             }
         });
 
@@ -466,10 +502,10 @@ function Home() {
                           {/* (Home) */}
                           <div className="flex items-center space-x-3 flex-1 justify-end">
                             <span className="font-black uppercase text-[12px] text-right hidden sm:block text-white">
-                              {r.homeTeamName}
+                              {clubsMap[r.homeTeamId]?.nameEn || r.homeTeamName}
                             </span>
                             <div className="w-12 h-12 flex-shrink-0 flex items-center justify-center p-1">
-                              <img src={r.homeLogo} alt="" className="w-full h-full object-contain" />
+                              <img src={clubsMap[r.homeTeamId]?.logoUrl || r.homeLogo} alt="" className="w-full h-full object-contain" />
                             </div>
                           </div>
 
@@ -483,10 +519,10 @@ function Home() {
                           {/* (Away) */}
                           <div className="flex items-center space-x-3 flex-1 justify-start">
                             <div className="w-12 h-12 flex-shrink-0 flex items-center justify-center p-1">
-                              <img src={r.awayLogo} alt="" className="w-full h-full object-contain" />
+                              <img src={clubsMap[r.awayTeamId]?.logoUrl || r.awayLogo} alt="" className="w-full h-full object-contain" />
                             </div>
                             <span className="font-black uppercase text-[12px] text-left hidden sm:block text-white">
-                              {r.awayTeamName}
+                              {clubsMap[r.awayTeamId]?.nameEn || r.awayTeamName}
                             </span>
                           </div>
                         </div>
@@ -533,10 +569,10 @@ function Home() {
                           {/* Home */}
                           <div className="flex items-center space-x-3 flex-1 justify-end">
                             <span className="font-black uppercase text-[12px] text-white hidden sm:block">
-                              {m.homeTeamName}
+                              {clubsMap[m.homeTeamId]?.nameEn || m.homeTeamName}
                             </span>
                             <div className="w-12 h-12 flex items-center justify-center p-1">
-                              <img src={m.homeLogo} alt="" className="w-full h-full object-contain" />
+                              <img src={clubsMap[m.homeTeamId]?.logoUrl || m.homeLogo} alt="" className="w-full h-full object-contain" />
                             </div>
                           </div>
 
@@ -545,10 +581,10 @@ function Home() {
                           {/* Away */}
                           <div className="flex items-center space-x-3 flex-1 justify-start">
                             <div className="w-12 h-12 flex items-center justify-center p-1">
-                              <img src={m.awayLogo} alt="" className="w-full h-full object-contain" />
+                              <img src={clubsMap[m.awayTeamId]?.logoUrl || m.awayLogo} alt="" className="w-full h-full object-contain" />
                             </div>
                             <span className="font-black uppercase text-[12px] text-white hidden sm:block">
-                              {m.awayTeamName}
+                              {clubsMap[m.awayTeamId]?.nameEn || m.awayTeamName}
                             </span>
                           </div>
                         </div>
@@ -672,11 +708,11 @@ function Home() {
                               <h4 className="text-[24px] font-black leading-none mt-1 truncate">{topPlayer.name}</h4>
                             </div>
                             <div className="flex items-center space-x-2">
-                              {topPlayer.teamLogo && (
-                                <img src={topPlayer.teamLogo} className="w-7 h-7 object-contain" alt="team" />
+                              {(clubsMap[topPlayer.teamId]?.logoUrl || topPlayer.teamLogo) && (
+                                <img src={clubsMap[topPlayer.teamId]?.logoUrl || topPlayer.teamLogo} className="w-7 h-7 object-contain" alt="team" />
                               )}
                               <div className="text-[12px] font-bold text-neutral-high uppercase truncate">
-                                {topPlayer.teamName || "Unknown Team"}
+                                {clubsMap[topPlayer.teamId]?.nameEn || topPlayer.teamName || "Unknown Team"}
                               </div>
                             </div>
                           </div>

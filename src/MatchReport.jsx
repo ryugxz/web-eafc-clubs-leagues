@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { db, auth } from './firebase';
 import { doc, getDoc, updateDoc, collection, getDocs, query, where, orderBy } from 'firebase/firestore';
-import { Loader2, Save, Trophy, Activity, Users, ShieldCheck, Video, MapPin, Calendar, ArrowLeft, History } from 'lucide-react';
+import { Loader2, Save, Trophy, Activity, Users, ShieldCheck, Video, MapPin, Calendar, ArrowLeft, History, Swords, Target, Hand, Scan, AlertCircle } from 'lucide-react';
+import Tesseract from 'tesseract.js';
 import defaultPlayerPhoto from './images/player-profile.png';
 import Swal from 'sweetalert2';
 
@@ -21,19 +22,26 @@ function MatchReport() {
   // User Permissions
   const [userRole, setUserRole] = useState('viewer'); // 'admin', 'home', 'away', 'viewer'
 
+  // OCR States
+  const ocrInputRef = useRef(null);
+  const teamOcrInputRef = useRef(null); // For team stats OCR
+  const [ocrStatus, setOcrStatus] = useState("");
+  const [lowConfidenceFields, setLowConfidenceFields] = useState({}); // { playerId_field: true }
+  const [teamLowConfidenceFields, setTeamLowConfidenceFields] = useState({}); // { teamSide_field: true } for team stats
+
   // Match Data
   const [liveLink, setLiveLink] = useState("");
   const [scores, setScores] = useState({ home: 0, away: 0 });
   const [matchStats, setMatchStats] = useState({
     home: { 
-      possession: 50, ballRecovery: 0, shots: 0, expectedGoals: 0, passes: 0, 
-      tackles: 0, tacklesWon: 0, interceptions: 0, saves: 0, fouls: 0, 
-      offsides: 0, corners: 0, freeKicks: 0, penaltiesKicks: 0, yellowCards: 0, redCards: 0 
+      possession: 50, ballRecoveryTime: 0, shots: 0, expectedGoals: 0, passes: 0, 
+      tackles: 0, tacklesWon: 0, interceptions: 0, saves: 0, foulsCommitted: 0, 
+      offsides: 0, corners: 0, freeKicks: 0, penaltyKicks: 0, yellowCards: 0, redCards: 0 
     },
     away: { 
-      possession: 50, ballRecovery: 0, shots: 0, expectedGoals: 0, passes: 0, 
-      tackles: 0, tacklesWon: 0, interceptions: 0, saves: 0, fouls: 0, 
-      offsides: 0, corners: 0, freeKicks: 0, penaltiesKicks: 0, yellowCards: 0, redCards: 0 
+      possession: 50, ballRecoveryTime: 0, shots: 0, expectedGoals: 0, passes: 0, 
+      tackles: 0, tacklesWon: 0, interceptions: 0, saves: 0, foulsCommitted: 0, 
+      offsides: 0, corners: 0, freeKicks: 0, penaltyKicks: 0, yellowCards: 0, redCards: 0 
     }
   });
   const [reportDate, setReportDate] = useState("");
@@ -83,7 +91,7 @@ function MatchReport() {
   useEffect(() => {
     const init = async () => {
       try {
-        // 1. Fetch Match
+        
         const matchRef = doc(db, "matches", matchId);
         const matchSnap = await getDoc(matchRef);
         
@@ -113,7 +121,6 @@ function MatchReport() {
           setReportTime(d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }));
         }
 
-        // 2. Fetch Clubs (for Stadium & Colors)
         const fetchClubData = async (clubId) => {
             if (!clubId) return null;
             const snap = await getDoc(doc(db, "clubs", clubId));
@@ -127,7 +134,6 @@ function MatchReport() {
         setHomeClub(hClub);
         setAwayClub(aClub);
 
-        // 3. Fetch Squads
         const fetchSquad = async (clubId) => {
             if (!clubId) return [];
             let squad = [];
@@ -168,7 +174,6 @@ function MatchReport() {
         setHomeSquad(hSquad);
         setAwaySquad(aSquad);
 
-        // 4. Init Lineups (if exists or empty)
         const createInitialLineup = (squad) => squad.map(player => ({
             playerId: player.id,
             name: player.name,
@@ -177,28 +182,57 @@ function MatchReport() {
             position: "SUB",
             status: "starter",
             stats: {
-                rating: 6.0,
-                goals: 0, assists: 0, shots: 0, shotAcc: 0,
+                rating: 6.0, minutesPlayed: 90,
+                goals: 0, assists: 0, shots: 0, shotAcc: 0, offside: 0,
                 passes: 0, passAcc: 0, dribbles: 0, dribbleSuccess: 0,
                 tackles: 0, tackleSuccess: 0, saves: 0, saveSuccess: 0,
                 fouls: 0, yellow: 0, red: 0,
                 goalsConceded: 0, cleanSheet: 0
+            },
+            // Extended stats for OCR
+            extendedStats: {
+              possessionWon: 0, possessionLost: 0,
+              distanceCovered: 0, distanceSprinted: 0, savesAgainst: 0, shotsOnTarget: 0,
+              punchSaves: 0, rushSaves: 0, penaltySaves: 0, penaltyGoalsConceded: 0,
+              shootoutSaves: 0, shootoutGoalsConceded: 0, punchClearance: 0, crossClaim: 0
             }
         }));
 
+        const ensureStatsStructures = (lineup, squad) => {
+            const squadMap = new Map(squad.map(s => [s.id, s.name]));
+            return lineup.map(p => ({
+                ...p,
+                name: squadMap.get(p.playerId) || p.name, // อัปเดตชื่อผู้เล่นให้เป็นปัจจุบันตามข้อมูล Squad ล่าสุด
+                stats: {
+                    rating: 6.0, goals: 0, assists: 0, shots: 0, shotAcc: 0, offside: 0,
+                    passes: 0, passAcc: 0, dribbles: 0, dribbleSuccess: 0,
+                    tackles: 0, tackleSuccess: 0, saves: 0, saveSuccess: 0,
+                    fouls: 0, yellow: 0, red: 0,
+                    goalsConceded: 0, cleanSheet: 0, minutesPlayed: 90,
+                    ...(p.stats || {})
+                },
+                extendedStats: {
+                    possessionWon: 0, possessionLost: 0,
+                    distanceCovered: 0, distanceSprinted: 0, savesAgainst: 0, shotsOnTarget: 0,
+                    punchSaves: 0, rushSaves: 0, penaltySaves: 0, penaltyGoalsConceded: 0,
+                    shootoutSaves: 0, shootoutGoalsConceded: 0, punchClearance: 0, crossClaim: 0,
+                    ...(p.extendedStats || {})
+                }
+            }));
+        };
+
         if (mData.homeLineup && mData.homeLineup.length > 0) {
-            setHomeLineup(mData.homeLineup);
+            setHomeLineup(ensureStatsStructures(mData.homeLineup, hSquad));
         } else {
             setHomeLineup(createInitialLineup(hSquad));
         }
 
         if (mData.awayLineup && mData.awayLineup.length > 0) {
-            setAwayLineup(mData.awayLineup);
+            setAwayLineup(ensureStatsStructures(mData.awayLineup, aSquad));
         } else {
             setAwayLineup(createInitialLineup(aSquad));
         }
 
-        // 5. Determine User Role
         const user = auth.currentUser;
         if (user) {
             const playerDoc = await getDoc(doc(db, "players", user.uid));
@@ -229,6 +263,337 @@ function MatchReport() {
     };
     init();
   }, [matchId, navigate]);
+
+  // --- OCR Pre-processing Helper ---
+  // ฟังก์ชันเตรียมรูปภาพ: แปลงเป็นขาวดำ, กลับสี (Invert), และเพิ่มความเข้ม (Contrast)
+  const preprocessImage = (file) => {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          
+          ctx.drawImage(img, 0, 0);
+          
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const data = imageData.data;
+          
+          for (let i = 0; i < data.length; i += 4) {
+            // Grayscale
+            const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
+            
+            // Tesseract
+            let val = 255 - avg;
+            
+            // Boost Contrast
+            val = (val - 128) * 1.5 + 128;
+            
+            data[i] = data[i+1] = data[i+2] = Math.max(0, Math.min(255, val));
+          }
+          
+          ctx.putImageData(imageData, 0, 0);
+          canvas.toBlob((blob) => resolve(blob), 'image/png');
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // --- OCR Logic ---
+  const handleOCR = async (event, playerId, side) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      Swal.fire({ icon: 'error', title: 'Invalid File', text: 'Please upload JPG, PNG or WEBP.', background: '#262624', color: '#fff' });
+      return;
+    }
+
+    setOcrStatus("Uploading...");
+    
+    try {
+      setOcrStatus("Preparing Image...");
+      const processedBlob = await preprocessImage(file);
+
+      setOcrStatus("Analyzing Image...");
+      const result = await Tesseract.recognize(processedBlob, 'eng', {
+        logger: m => {
+          if (m.status === 'recognizing text') {
+            if (m.progress < 0.5) setOcrStatus("Analyzing Image...");
+            else setOcrStatus("Extracting Statistics...");
+          }
+        }
+      });
+
+      const { data: { text, lines } } = result;
+      
+      // Fallback: If lines is undefined, split text into simulated lines
+      const ocrLines = lines || (text ? text.split('\n').map(l => ({ text: l, confidence: 100 })) : []);
+      
+      setOcrStatus("Completed");
+
+      // Mapping Rules & Patterns
+      const patterns = {
+        // ปรับปรุง Regex ให้รองรับตัวอักษรที่มักอ่านผิด (s, l, i, |)
+        rating: { key: 'rating', regex: /(?:total\s+)?rating\s*[:\s.-]*\s*([o0-9sl|i]+(?:\.[o0-9sl|i]+)?)/i, type: 'float', min: 0, max: 10 },
+        goals: { key: 'goals', regex: /goals\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        assists: { key: 'assists', regex: /assists\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        shots: { key: 'shots\.*', regex: /shots\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        shotAcc: { key: 'shotAcc', regex: /shot\s*accuracy\s*(?:\(%\))?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 100 },
+        passes: { key: 'passes', regex: /passes\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        passAcc: { key: 'passAcc', regex: /pass\s*accuracy\s*(?:\(%\))?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 100 },
+        dribbles: { key: 'dribbles', regex: /dribbles\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        dribbleSuccess: { key: 'dribbleSuccess', regex: /dribble\s*success\s*rate\s*(?:\(%\))?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 100 },
+        tackles: { key: 'tackles', regex: /tackles\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        tackleSuccess: { key: 'tackleSuccess', regex: /tackle\s*success\s*rate\s*(?:\(%\))?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 100 },
+        offside: { key: 'offside', regex: /offsides\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        fouls: { key: 'fouls', regex: /fouls\s*committed\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        yellow: { key: 'yellow', regex: /yellow\s*card\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        red: { key: 'red', regex: /red\s*card\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        possessionWon: { key: 'possessionWon', regex: /possession\s*won\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        possessionLost: { key: 'possessionLost', regex: /possession\s*lost\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        minutesPlayed: { key: 'minutesPlayed', regex: /minutes\s*played\s*(?:vs\s+team\s+average)?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 130 },
+        distanceCovered: { key: 'distanceCovered', regex: /distance\s*covered\s*(?:vs\s+team\s+average)?\s*(?:\(km\))?\s*[:\s.-]*\s*([o0-9sl|i]+(?:\.[o0-9sl|i]+)?)/i, type: 'float', min: 0, target: 'extended' },
+        distanceSprinted: { key: 'distanceSprinted', regex: /distance\s*sprinted\s*(?:vs\s+team\s+average)?\s*(?:\(km\))?\s*[:\s.-]*\s*([o0-9sl|i]+(?:\.[o0-9sl|i]+)?)/i, type: 'float', min: 0, target: 'extended' },
+        savesAgainst: { key: 'savesAgainst', regex: /saves\s*against\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        shotsOnTarget: { key: 'shotsOnTarget', regex: /shots\s*on\s*target\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        saves: { key: 'saves', regex: /saves\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        goalsConceded: { key: 'goalsConceded', regex: /goals\s*conceded\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0 },
+        saveSuccess: { key: 'saveSuccess', regex: /save\s*success\s*rate\s*(?:\(%\))?\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, max: 100 },
+        punchSaves: { key: 'punchSaves', regex: /punch\s*saves\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        rushSaves: { key: 'rushSaves', regex: /rush\s*saves\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        penaltySaves: { key: 'penaltySaves', regex: /penalty\s*saves\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        penaltyGoalsConceded: { key: 'penaltyGoalsConceded', regex: /penalty\s*goals\s*conceded\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        shootoutSaves: { key: 'shootoutSaves', regex: /shootout\s*saves\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        shootoutGoalsConceded: { key: 'shootoutGoalsConceded', regex: /shootout\s*goals\s*conceded\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        punchClearance: { key: 'punchClearance', regex: /punch\s*clearance\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+        crossClaim: { key: 'crossClaim', regex: /cross\s*claim\s*[:\s.-]*\s*([o0-9sl|i]+)/i, type: 'int', min: 0, target: 'extended' },
+      };
+
+      const extractedData = {};
+      const confMap = {};
+      let detectedCount = 0;
+
+      ocrLines.forEach(line => {
+        Object.keys(patterns).forEach(statKey => {
+          const { regex, type, min, max, target } = patterns[statKey];
+          const match = line.text.match(regex);
+          if (match && match[1]) {
+            // OCR cleaning: ซ่อมแซมตัวอักษรที่มักสับสนกับตัวเลข
+            let rawValue = match[1].toLowerCase()
+              .replace(/o/g, '0') // o/O -> 0
+              .replace(/s/g, '5') // s/S -> 5
+              .replace(/[il|]/g, '1') // i, l, | -> 1
+              .replace(/z/g, '2') // z/Z -> 2
+              .replace(/b/g, '8') // b/B -> 8
+              .replace(/g/g, '9') // g/G -> 9
+              .replace(/\s/g, '') // ลบช่องว่างออก
+              .replace(/[^0-9.]/g, ''); // ล้างตัวอักษรอื่นๆ ออกให้เหลือแค่ตัวเลขและจุด
+
+            let val = type === 'float' ? parseFloat(rawValue) : parseInt(rawValue);
+
+            if (!isNaN(val)) {
+              // Validation
+              if (min !== undefined && val < min) return;
+              if (max !== undefined && val > max) return;
+
+              const confidence = line.confidence;
+              const key = statKey;
+              
+              // Auto-fill logic
+              extractedData[key] = { value: val, target: target || 'stats' };
+              if (confidence < 80) {
+                confMap[`${playerId}_${key}`] = true;
+              }
+              detectedCount++;
+            }
+          }
+        });
+      });
+
+      if (detectedCount === 0) {
+        throw new Error("No recognizable statistics found. Please ensure the screenshot is clear and contains player stats like 'Goals', 'Assists', 'Rating', etc. Also, check the console for raw OCR text to help debug patterns.");
+      }
+
+      // Apply to State
+      const setter = side === 'home' ? setHomeLineup : setAwayLineup;
+      setter(prev => prev.map(p => {
+        if (p.playerId !== playerId) return p;
+        const newStats = { ...p.stats };
+        const newExtended = { ...p.extendedStats };
+        
+        Object.keys(extractedData).forEach(k => {
+          const { value, target } = extractedData[k];
+          if (target === 'extended') newExtended[k] = value;
+          else newStats[k] = value;
+        });
+
+        return { ...p, stats: newStats, extendedStats: newExtended };
+      }));
+
+      setLowConfidenceFields(prev => ({ ...prev, ...confMap }));
+      
+      await Swal.fire({
+        icon: 'success',
+        title: 'OCR Completed',
+        text: 'Please review detected statistics before saving.',
+        background: '#262624',
+        color: '#fff',
+        confirmButtonColor: '#dc2626'
+      });
+
+    } catch (error) {
+      console.error("OCR Error:", error);
+      Swal.fire({
+        icon: 'warning',
+        title: 'Detection Issue',
+        text: error.message || 'Please upload a clearer screenshot or enter values manually.',
+        background: '#262624',
+        color: '#fff',
+        confirmButtonColor: '#dc2626'
+      });
+    } finally {
+      setOcrStatus("");
+      event.target.value = null; // Reset file input
+    }
+  };
+
+  // --- Helper: Crop Image Half for Local OCR ---
+  const cropImageHalf = (imageFile, side) => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const tableLeft = img.width * 0.32;
+          const tableWidth = img.width * 0.36;
+          const tableTop = img.height * 0.18;
+          const tableHeight = img.height * 0.68;
+
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          const halfTableWidth = tableWidth / 2;
+          canvas.width = halfTableWidth;
+          canvas.height = tableHeight;
+
+          const sourceX = side === 'home' ? tableLeft : tableLeft + halfTableWidth;
+          ctx.drawImage(img, sourceX, tableTop, halfTableWidth, tableHeight, 0, 0, halfTableWidth, tableHeight);
+          resolve(canvas.toDataURL('image/png'));
+        };
+        img.onerror = reject;
+        img.src = e.target.result;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(imageFile);
+    });
+  };
+
+  // --- OCR Logic ---
+  const handleScanWithTesseract = async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    setOcrStatus("Processing Image...");
+    try {
+      const homeImageBase64 = await cropImageHalf(file, 'home');
+      const awayImageBase64 = await cropImageHalf(file, 'away');
+
+      setOcrStatus("Analyzing Home Stats...");
+      const homeResult = await Tesseract.recognize(homeImageBase64, 'eng');
+      
+      setOcrStatus("Analyzing Away Stats...");
+      const awayResult = await Tesseract.recognize(awayImageBase64, 'eng');
+
+      setOcrStatus("Completed");
+
+      const parseStats = (text) => {
+        const numbers = text.match(/\d+(\.\d+)?/g) || [];
+        
+        const statKeys = [
+          'possession', 'ballRecoveryTime', 'shots', 'expectedGoals', 'passes', 
+          'tackles', 'tacklesWon', 'interceptions', 'saves', 'foulsCommitted', 
+          'offsides', 'corners', 'freeKicks', 'penaltyKicks', 'yellowCards', 'redCards'
+        ];
+        
+        const extracted = {};
+        statKeys.forEach((key, index) => {
+          const val = numbers[index];
+          if (key === 'expectedGoals') {
+            let xG = parseFloat(val) || 0;
+            if (xG > 99) xG = xG / 100;
+            else if (xG > 10) xG = xG / 10;
+            extracted[key] = parseFloat(xG.toFixed(1));
+          } else {
+            extracted[key] = parseInt(val) || 0;
+          }
+        });
+        return extracted;
+      };
+
+      const homeExtracted = parseStats(homeResult.data.text);
+      const awayExtracted = parseStats(awayResult.data.text);
+
+      console.log("OCR Focused Scan - Home Team:", homeExtracted);
+      console.log("OCR Focused Scan - Away Team:", awayExtracted);
+
+      setMatchStats({
+        home: { ...matchStats.home, ...homeExtracted },
+        away: { ...matchStats.away, ...awayExtracted }
+      });
+
+      // Reset low confidence highlighting for team stats
+      setTeamLowConfidenceFields({});
+
+      await Swal.fire({
+        icon: 'success',
+        title: 'Auto Scan Completed',
+        text: 'Review the stats for both teams before saving.',
+        background: '#262624',
+        color: '#fff',
+        confirmButtonColor: '#dc2626'
+      });
+    } catch (error) {
+      console.error("OCR Error:", error);
+      Swal.fire({
+        icon: 'error',
+        title: 'Scan Failed',
+        text: 'Failed to extract team statistics locally. Ensure the screenshot is clear.',
+        background: '#262624',
+        color: '#fff'
+      });
+    } finally {
+      setOcrStatus("");
+      event.target.value = null; // Reset file input
+    }
+  };
+  const OCRProgressBar = () => {
+    if (!ocrStatus) return null;
+    return (
+      <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-6">
+        <div className="bg-[#262624] p-10 border border-white/5 shadow-2xl text-center max-w-sm w-full animate-in zoom-in-95 duration-300">
+          <div className="relative w-20 h-20 mx-auto mb-6">
+            <div className="absolute inset-0 border-4 border-red-600/20 rounded-full"></div>
+            <div className="absolute inset-0 border-4 border-red-600 border-t-transparent rounded-full animate-spin"></div>
+            <div className="absolute inset-0 flex items-center justify-center">
+              <Scan className="text-red-600" size={32} />
+            </div>
+          </div>
+          <h3 className="text-xl font-black uppercase tracking-tighter mb-2">{ocrStatus}</h3>
+          <p className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">
+            {ocrStatus === "Analyzing Image..." ? "Processing pixels into text..." : 
+             ocrStatus === "Extracting Statistics..." ? "Mapping fields and validation..." : 
+             "Preparing workspace..."}
+          </p>
+        </div>
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (loading) return; // Don't run on initial load
@@ -372,21 +737,29 @@ function MatchReport() {
           
           if (field === 'status') return { ...p, status: value };
           if (field === 'rating') {
-              let rating = parseFloat(value) || 0;
-              if (rating > 10) rating = 10.0;
-              if (rating < 0) rating = 0.0;
+              let rating = parseFloat(value) || 0.0;
+              // Ensure rating is between 0 and 10
+              rating = Math.min(10.0, Math.max(0.0, rating));
               return { ...p, stats: { ...p.stats, rating } };
           }
           
+          // Identify if field belongs to extendedStats
+          const extendedKeys = ['possessionWon', 'possessionLost', 'distanceCovered', 'distanceSprinted', 'savesAgainst', 'shotsOnTarget', 'punchSaves', 'rushSaves', 'penaltySaves', 'penaltyGoalsConceded', 'shootoutSaves', 'shootoutGoalsConceded', 'punchClearance', 'crossClaim'];
+          const isExtended = extendedKeys.includes(field);
+          const targetObj = isExtended ? 'extendedStats' : 'stats';
+
           // Numeric stats
-          return { ...p, stats: { ...p.stats, [field]: value } };
+          const val = field.includes('distance') || field === 'expectedGoals' ? (parseFloat(value) || 0) : (parseInt(value) || 0);
+          const numericValue = Math.max(0, val);
+          
+          return { ...p, [targetObj]: { ...(p[targetObj] || {}), [field]: numericValue } };
       });
       setter(updated);
   };
 
   const getRatingColor = (rating) => {
       const r = parseFloat(rating);
-      if (isNaN(r)) return 'text-white';
+      if (isNaN(r) || r < 0) return 'text-white';
       if (r <= 5.4) return 'text-red-500';
       if (r <= 6.4) return 'text-orange-500';
       if (r <= 7.0) return 'text-yellow-500';
@@ -456,7 +829,7 @@ function MatchReport() {
     '3-4-1-2': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LCM', 'RCM', 'RM', 'CAM', 'LST', 'RST'],
     '3-4-2-1': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LCM', 'RCM', 'RM', 'LAM', 'RAM', 'ST'],
     '3-4-3': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LCM', 'RCM', 'RM', 'LW', 'ST', 'RW'],
-    '3-5-2': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LCM', 'CDM', 'RCM', 'RM', 'LST', 'RST'],
+    '3-5-2': ['GK', 'LCB', 'CB', 'RCB', 'LM', 'LDM', 'RDM', 'CAM', 'RM', 'LST', 'RST'],
     '4-1-2-1-2': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'CDM', 'LCM', 'RCM', 'CAM', 'LST', 'RST'],
     '4-1-2-1-2(2)': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'CDM', 'LM', 'RM', 'CAM', 'LST', 'RST'],
     '4-1-3-2': ['GK', 'LB', 'LCB', 'RCB', 'RB', 'CDM', 'LM', 'CM', 'RM', 'LST', 'RST'],
@@ -535,6 +908,241 @@ function MatchReport() {
       return { homeWins, awayWins, draws };
   }, [h2hHistory, match]);
 
+  // PLAYER PERFORMANCE TAB
+  const CompactDynamicTable = useMemo(() => function CompactDynamicTable({ lineup, canEdit, teamType, updatePlayerStat, getRatingColor }) {
+    // สถานะสำหรับเลือกกลุ่มสถิติที่ต้องการเปิดกรอก (all, attack, pass, defend, gk)
+    const [viewMode, setViewMode] = useState('all'); // Default to 'all'
+
+    // รายการคอลัมน์ทั้งหมดเพื่อเอาไว้ใช้คำนวณตำแหน่งตอนกดปุ่มลูกศร (Excel Navigation)
+    const allStats = [
+        'rating', 'goals', 'assists', 'shots', 'shotAcc',
+        'passes', 'passAcc', 'dribbles', 'dribbleSuccess',
+        'tackles', 'tackleSuccess', 'offside', 'fouls', 'yellow', 'red',
+        'possessionWon', 'possessionLost', 'minutesPlayed', 'distanceCovered', 'distanceSprinted',
+        'savesAgainst', 'shotsOnTarget', 'saves', 'goalsConceded', 'saveSuccess',
+        'punchSaves', 'rushSaves', 'penaltySaves', 'penaltyGoalsConceded', 'shootoutSaves', 'shootoutGoalsConceded', 'punchClearance', 'crossClaim', 'cleanSheet'
+    ];
+
+    // กรองคอลัมน์ที่จะแสดงตามโหมดที่เลือก
+    const visibleStats = allStats.filter(stat => {
+        if (viewMode === 'all') return true;
+        if (viewMode === 'attack') return ['rating', 'goals', 'assists', 'shots', 'shotAcc', 'offside'].includes(stat);
+        if (viewMode === 'pass') return ['rating', 'passes', 'passAcc', 'dribbles', 'dribbleSuccess'].includes(stat);
+        if (viewMode === 'defend') return ['rating', 'tackles', 'tackleSuccess', 'yellow', 'red', 'fouls', 'possessionWon', 'possessionLost'].includes(stat);
+        if (viewMode === 'gk') return [
+            'rating', 'goals', 'assists', 'shots', 'shotAcc', 
+            'passes', 'passAcc', 'dribbles', 'dribbleSuccess', 
+            'tackles', 'tackleSuccess', 'offside', 'fouls', 'yellow', 'red', 
+            'possessionWon', 'possessionLost', 'minutesPlayed', 'distanceCovered', 'distanceSprinted',
+            'savesAgainst', 'shotsOnTarget', 'saves', 'goalsConceded', 'saveSuccess',
+            'punchSaves', 'rushSaves', 'penaltySaves', 'penaltyGoalsConceded', 
+            'shootoutSaves', 'shootoutGoalsConceded', 'punchClearance', 'crossClaim', 'cleanSheet'
+        ].includes(stat);
+        return true;
+    });
+
+    // เช็กว่ากลุ่มหัวข้อหลักควรเปิดไหม
+    const showGroup = (group) => {
+        if (viewMode === 'all') return true;
+        if (group === 'attack' && viewMode === 'attack') return true;
+        if (group === 'pass' && viewMode === 'pass') return true;
+        if (group === 'defend' && viewMode === 'defend') return true;
+        if (group === 'gk' && viewMode === 'gk') return true;
+        return false;
+    };
+
+    // ปุ่มเลือกสลับโหมดสไตล์มินิมอลขอบเหลี่ยม
+    const filterBtn = (mode, label, IconComp) => (
+        <button
+            type="button"
+            onClick={() => setViewMode(mode)}
+            className={`flex items-center gap-1.5 px-3 py-1 text-[10px] font-black uppercase tracking-wider border transition ${viewMode === mode ? 'bg-white text-black border-white' : 'text-neutral-400 border-white/10 hover:border-white/30'}`}
+        >
+            {IconComp && <IconComp size={12} />}
+            <span>{label}</span>
+        </button>
+    );
+
+    const handleKeyDown = (e, rowIndex, statKey) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const nextRow = rowIndex + 1;
+        const nextInput = document.querySelector(
+          `input[data-t="${teamType}"][data-i="${nextRow}"][data-s="${statKey}"]`
+        );
+        if (nextInput) nextInput.focus();
+    };
+
+    return (
+        <div className="space-y-3">
+            {/* Toolbar สำหรับสลับกลุ่มข้อมูล */}
+            <div className="flex flex-wrap gap-1.5">
+                {filterBtn('all', 'Show All')}
+                {filterBtn('attack', 'Attacking', Swords)}
+                {filterBtn('pass', 'Passing', Target)}
+                {filterBtn('defend', 'Defending', ShieldCheck)}
+                {filterBtn('gk', 'Goalkeeping', Hand)}
+            </div>
+
+            {/* ส่วนตัวตาราง */}
+            <div className="overflow-x-auto border border-white/5 bg-[#0d0d0d]">
+                <table className="w-full text-left border-collapse whitespace-nowrap">
+                    <thead>
+                        <tr className="bg-black text-[9px] font-black uppercase text-neutral-400 border-b border-white/10">
+                            <th rowSpan="2" className="p-3 sticky left-0 bg-[#0a0a0a] z-20 w-32 border-r border-white/10">Player</th>
+                            <th rowSpan="2" className="p-3 text-center w-10 border-r border-white/10">Scan</th>
+                            <th rowSpan="2" className="p-3 text-center min-w-[55px] border-r border-white/10">Rating</th>
+                            {showGroup('attack') && <th colSpan={viewMode === 'all' ? 4 : 4} className="p-2 text-center border-r border-white/5 bg-red-950/10 text-red-400">Attacking</th>}
+                            {showGroup('pass') && <th colSpan={viewMode === 'all' ? 2 : 2} className="p-2 text-center border-r border-white/5 bg-emerald-950/20 text-emerald-400">Passing</th>}
+                            {showGroup('pass') && <th colSpan={viewMode === 'all' ? 2 : 2} className="p-2 text-center border-r border-white/5 bg-emerald-950/20 text-emerald-400">Dribbling</th>}
+                            {showGroup('defend') && <th colSpan={viewMode === 'all' ? 2 : 2} className="p-2 text-center border-r border-white/5  bg-blue-950/20 text-blue-400">Defending</th>}
+                            {showGroup('defend') && <th colSpan={viewMode === 'all' ? 4 : 4} className="p-2 text-center border-r border-white/10 bg-blue-950/20 text-blue-400">Discipline</th>}
+                            {showGroup('defend') && <th colSpan={viewMode === 'all' ? 3 : 3} className="p-2 text-center border-r border-white/10 bg-indigo-950/20 text-indigo-400">Team Play</th>}
+                            {showGroup('defend') && <th colSpan={viewMode === 'all' ? 2 : 2} className="p-2 text-center border-r border-white/10 bg-purple-950/20 text-purple-400">Distance</th>}
+                            {showGroup('gk') && <th colSpan={viewMode === 'all' ? 14 : 14} className="p-2 text-center  bg-amber-950/20 text-amber-400">Goalkeeping</th>}
+                        </tr>
+                        <tr className="bg-[#050505] text-[9px] font-black uppercase text-neutral-500 border-b border-white/5">
+                            {showGroup('attack') && <>
+                                <th className="p-2 text-center min-w-[45px]">G.</th>
+                                <th className="p-2 text-center min-w-[45px]">A.</th>
+                                <th className="p-2 text-center min-w-[45px]">S.</th>
+                                <th className="p-2 text-center min-w-[65px] border-r border-white/5">S.Acc%</th>
+                            </>}
+                            {showGroup('pass') && <>
+                                <th className="p-2 text-center min-w-[45px]">P.</th>
+                                <th className="p-2 text-center min-w-[65px] border-r border-white/5">P.Acc%</th>
+                                <th className="p-2 text-center min-w-[45px]">D.</th>
+                                <th className="p-2 text-center min-w-[65px] border-r border-white/5">D.Succ%</th>
+                            </>}
+                            {showGroup('defend') && <>
+                                <th className="p-2 text-center min-w-[45px]">T.</th>
+                                <th className="p-2 text-center min-w-[65px] border-r border-white/5">T.Succ%</th>
+                                <th className="p-2 text-center min-w-[45px]">Off.</th>
+                                <th className="p-2 text-center min-w-[45px]">Fls.</th>
+                                <th className="p-2 text-center min-w-[45px] text-yellow-600">Yel</th>
+                                <th className="p-2 text-center min-w-[45px] text-red-600">Red</th>
+                            </>}
+                            {showGroup('defend') && <>
+                                <th className="p-2 text-center min-w-[45px]">P.Won</th>
+                                <th className="p-2 text-center min-w-[45px]">P.Lost</th>
+                                <th className="p-2 text-center min-w-[55px] border-r border-white/10">Min.</th>
+                            </>}
+                            {showGroup('defend') && <>
+                                <th className="p-2 text-center min-w-[55px]">Dist.</th>
+                                <th className="p-2 text-center min-w-[55px] border-r border-white/10">Sprnt.</th>
+                            </>}
+                            {showGroup('gk') && <>
+                                <th className="p-2 text-center min-w-[45px]">S.Ag</th>
+                                <th className="p-2 text-center min-w-[45px]">S.OnT</th>
+                                <th className="p-2 text-center min-w-[45px]">Svs</th>
+                                <th className="p-2 text-center min-w-[45px]">Conc.</th>
+                                <th className="p-2 text-center min-w-[65px]">S.Acc%</th>
+                                <th className="p-2 text-center min-w-[45px]">P.Svs</th>
+                                <th className="p-2 text-center min-w-[45px]">R.Svs</th>
+                                <th className="p-2 text-center min-w-[45px]">Pen.S</th>
+                                <th className="p-2 text-center min-w-[45px]">Pen.C</th>
+                                <th className="p-2 text-center min-w-[45px]">Sho.S</th>
+                                <th className="p-2 text-center min-w-[45px]">Sho.C</th>
+                                <th className="p-2 text-center min-w-[45px]">P.Clr</th>
+                                <th className="p-2 text-center min-w-[45px]">Cr.Cl</th>
+                                <th className="p-2 text-center min-w-[45px]">CS</th>
+                            </>}
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                        {lineup.map((p, idx) => (
+                            <tr key={p.playerId} className={`hover:bg-white/5 focus-within:bg-red-950/10 transition-colors ${!canEdit ? 'opacity-40 pointer-events-none' : ''}`}>
+                                {/* ชื่อนักเตะตรึงอยู่กับที่ */}
+                                <td className="p-2 sticky left-0 bg-[#0f0f0f] border-r border-white/10 z-10 text-[11px] font-bold">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="text-neutral-500 font-mono text-[10px] w-4 text-right">{p.number}</span>
+                                        <span className="text-white truncate w-24">{p.name}</span>
+                                    </div>
+                                </td>
+
+                                {/* ปุ่ม OCR */}
+                                <td className="p-1 text-center border-r border-white/5">
+                                    <label className="cursor-pointer hover:text-red-600 transition-colors p-2 block justify-items-center">
+                                        <Scan size={14} />
+                                        <input 
+                                            type="file" 
+                                            className="hidden" 
+                                            accept="image/*" 
+                                            onChange={(e) => handleOCR(e, p.playerId, teamType)} 
+                                        />
+                                    </label>
+                                </td>
+
+                                {/* เรตติ้ง */}
+                                <td className="p-1 border-r border-white/5">
+                                    <div className="relative group/input">
+                                        <input type="number" max="10" step="0.1" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="rating" value={p.stats.rating} onKeyDown={(e) => handleKeyDown(e, idx, 'rating')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'rating', e.target.value)} className={`w-full bg-transparent text-center text-xs font-black p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none transition rounded-sm ${getRatingColor(p.stats.rating)} ${lowConfidenceFields[`${p.playerId}_rating`] ? 'bg-yellow-500/20 ring-1 ring-yellow-500/50' : ''}`} />
+                                        {lowConfidenceFields[`${p.playerId}_rating`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}
+                                    </div>
+                                </td>
+
+                                {/* ยิง/บุก */}
+                                {showGroup('attack') && <>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="goals" value={p.stats.goals} onKeyDown={(e) => handleKeyDown(e, idx, 'goals')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'goals', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_goals`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_goals`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="assists" value={p.stats.assists} onKeyDown={(e) => handleKeyDown(e, idx, 'assists')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'assists', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_assists`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_assists`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="shots" value={p.stats.shots} onKeyDown={(e) => handleKeyDown(e, idx, 'shots')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'shots', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_shots`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_shots`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1 border-r border-white/5"><div className="relative group/input"><input type="number" min="0" max="100" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="shotAcc" value={p.stats.shotAcc} onKeyDown={(e) => handleKeyDown(e, idx, 'shotAcc')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'shotAcc', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_shotAcc`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_shotAcc`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                </>}
+
+                                {/* ส่งบอล */}
+                                {showGroup('pass') && <>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="passes" value={p.stats.passes} onKeyDown={(e) => handleKeyDown(e, idx, 'passes')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'passes', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_passes`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_passes`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1 border-r border-white/5"><div className="relative group/input"><input type="number" min="0" max="100" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="passAcc" value={p.stats.passAcc} onKeyDown={(e) => handleKeyDown(e, idx, 'passAcc')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'passAcc', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_passAcc`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_passAcc`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="dribbles" value={p.stats.dribbles} onKeyDown={(e) => handleKeyDown(e, idx, 'dribbles')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'dribbles', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_dribbles`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_dribbles`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1 border-r border-white/5"><div className="relative group/input"><input type="number" min="0" max="100" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="dribbleSuccess" value={p.stats.dribbleSuccess} onKeyDown={(e) => handleKeyDown(e, idx, 'dribbleSuccess')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'dribbleSuccess', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_dribbleSuccess`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_dribbleSuccess`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                </>}
+
+                                {/* เกมรับ & ฟาวล์ */}
+                                {showGroup('defend') && <>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="tackles" value={p.stats.tackles} onKeyDown={(e) => handleKeyDown(e, idx, 'tackles')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'tackles', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_tackles`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_tackles`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1 border-r border-white/5"><div className="relative group/input"><input type="number" min="0" max="100" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="tackleSuccess" value={p.stats.tackleSuccess} onKeyDown={(e) => handleKeyDown(e, idx, 'tackleSuccess')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'tackleSuccess', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_tackleSuccess`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_tackleSuccess`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="offside" value={p.stats.offside} onKeyDown={(e) => handleKeyDown(e, idx, 'offside')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'offside', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_offside`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_offside`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="fouls" value={p.stats.fouls} onKeyDown={(e) => handleKeyDown(e, idx, 'fouls')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'fouls', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-red-600 outline-none rounded-sm" /></td>
+                                    <td className="p-1"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="yellow" value={p.stats.yellow} onKeyDown={(e) => handleKeyDown(e, idx, 'yellow')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'yellow', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold p-1 text-yellow-500 focus:bg-neutral-900 focus:ring-1 focus:ring-yellow-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 border-r border-white/10"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="red" value={p.stats.red} onKeyDown={(e) => handleKeyDown(e, idx, 'red')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'red', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold p-1 text-red-500 focus:bg-neutral-900 focus:ring-1 focus:ring-red-500 outline-none rounded-sm" /></td>
+                                </>}
+
+                                {/* Team Play & Physical */}
+                                {showGroup('defend') && <>
+                                    <td className="p-1"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="possessionWon" value={p.extendedStats?.possessionWon ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'possessionWon')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'possessionWon', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-indigo-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="possessionLost" value={p.extendedStats?.possessionLost ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'possessionLost')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'possessionLost', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-indigo-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 border-r border-white/10"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="minutesPlayed" value={p.stats.minutesPlayed} onKeyDown={(e) => handleKeyDown(e, idx, 'minutesPlayed')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'minutesPlayed', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-indigo-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1"><input type="number" step="0.1" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="distanceCovered" value={p.extendedStats?.distanceCovered ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'distanceCovered')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'distanceCovered', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-purple-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 border-r border-white/10"><input type="number" step="0.1" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="distanceSprinted" value={p.extendedStats?.distanceSprinted ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'distanceSprinted')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'distanceSprinted', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-purple-500 outline-none rounded-sm" /></td>
+                                </>}
+
+                                {/* โกล */}
+                                {showGroup('gk') && <>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="savesAgainst" value={p.extendedStats?.savesAgainst ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'savesAgainst')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'savesAgainst', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="shotsOnTarget" value={p.extendedStats?.shotsOnTarget ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'shotsOnTarget')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'shotsOnTarget', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="saves" value={p.stats.saves} onKeyDown={(e) => handleKeyDown(e, idx, 'saves')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'saves', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-blue-950/5"><div className="relative group/input"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="goalsConceded" value={p.stats.goalsConceded} onKeyDown={(e) => handleKeyDown(e, idx, 'goalsConceded')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'goalsConceded', e.target.value)} className={`w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-blue-500 outline-none rounded-sm ${lowConfidenceFields[`${p.playerId}_goalsConceded`] ? 'bg-yellow-500/20' : ''}`} />{lowConfidenceFields[`${p.playerId}_goalsConceded`] && <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover/input:block bg-yellow-600 text-[8px] px-1 text-black font-black whitespace-nowrap z-50">Please verify</div>}</div></td>
+                                    <td className="p-1 bg-blue-950/5"><input type="number" min="0" max="100" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="saveSuccess" value={p.stats.saveSuccess} onKeyDown={(e) => handleKeyDown(e, idx, 'saveSuccess')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'saveSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-blue-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="punchSaves" value={p.extendedStats?.punchSaves ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'punchSaves')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'punchSaves', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="rushSaves" value={p.extendedStats?.rushSaves ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'rushSaves')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'rushSaves', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="penaltySaves" value={p.extendedStats?.penaltySaves ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'penaltySaves')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'penaltySaves', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="penaltyGoalsConceded" value={p.extendedStats?.penaltyGoalsConceded ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'penaltyGoalsConceded')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'penaltyGoalsConceded', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="shootoutSaves" value={p.extendedStats?.shootoutSaves ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'shootoutSaves')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'shootoutSaves', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="shootoutGoalsConceded" value={p.extendedStats?.shootoutGoalsConceded ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'shootoutGoalsConceded')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'shootoutGoalsConceded', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="punchClearance" value={p.extendedStats?.punchClearance ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'punchClearance')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'punchClearance', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-amber-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="crossClaim" value={p.extendedStats?.crossClaim ?? 0} onKeyDown={(e) => handleKeyDown(e, idx, 'crossClaim')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'crossClaim', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-amber-500 outline-none rounded-sm" /></td>
+                                    <td className="p-1 bg-blue-950/5"><input type="number" min="0" disabled={!canEdit} data-t={teamType} data-i={idx} data-s="cleanSheet" value={p.stats.cleanSheet} onKeyDown={(e) => handleKeyDown(e, idx, 'cleanSheet')} onChange={(e) => updatePlayerStat(teamType, p.playerId, 'cleanSheet', e.target.value)} className="w-full bg-transparent text-center text-xs text-white font-medium p-1 focus:bg-neutral-900 focus:ring-1 focus:ring-blue-500 outline-none rounded-sm" /></td>
+                                </>}
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+            {/* Tip */}
+            <p className="text-[9px] text-neutral-500 uppercase tracking-tighter flex items-center gap-1"><AlertCircle size={10} /> Tip: Use Enter key to navigate down cells. Click Scan to auto-fill from screenshot.</p>
+        </div>
+    );
+}, []);   
 
   if (loading) return (
     <div className="min-h-screen bg-[#161616] flex items-center justify-center">
@@ -544,6 +1152,9 @@ function MatchReport() {
 
   return (
     <div className="min-h-screen bg-[#161616] text-white font-sans pb-32">
+        {/* OCR OVERLAY */}
+        <OCRProgressBar />
+
         {/* HEADER */}
         <div className="bg-[#262624] border-b border-white/5 p-6 md:p-10 sticky top-0 z-40 shadow-xl">
             <div className="max-w-7xl mx-auto">
@@ -603,19 +1214,21 @@ function MatchReport() {
             <div className="lg:w-[30%] w-full space-y-6">
                 {/* Scoreboard Card */}
                 <div className="bg-[#262624] border border-white/5 p-4 sm:p-5 flex flex-col items-center shadow-2xl w-full overflow-hidden">
-                    <div className="grid grid-cols-7 items-center w-full mb-5 gap-1">
-                        
+                    <div className="grid grid-cols-7 items-center w-full mb-5 gap-1">                      
                         {/* Home Team */}
                         <div className="col-span-2 flex flex-col items-center min-w-0">
                             <div className="w-12 h-12 sm:w-20 sm:h-20 bg-neutral-800/40 p-1.5 flex items-center justify-center mb-2 shadow-inner">
                                 <img 
-                                    src={match.homeLogo} 
+                                    src={homeClub?.logoUrl || match.homeLogo} 
                                     alt="Home" 
                                     className="w-full h-full object-contain" 
                                 />
                             </div>
-                            <span className="text-[10px] sm:text-xs font-black uppercase text-white tracking-wide text-center truncate w-full px-1">
-                                {match.homeTeamName}
+                            <span 
+                                title={homeClub?.nameEn || match.homeTeamName}
+                                className="text-[10px] sm:text-xs font-black uppercase text-white tracking-wide text-center w-full px-1 line-clamp-2 overflow-hidden leading-tight"
+                            >
+                                {homeClub?.nameEn || match.homeTeamName}
                             </span>
                         </div>
                         
@@ -628,6 +1241,7 @@ function MatchReport() {
                                     value={scores.home}
                                     onChange={(e) => canEditScores && setScores({...scores, home: Math.max(0, parseInt(e.target.value) || 0)})}
                                     maxLength={2}
+                                    min="0"
                                     disabled={!canEditScores}
                                     className="w-10 h-10 sm:w-12 sm:h-12 bg-neutral-highest border border-white/10 text-center text-lg sm:text-3xl font-black text-white outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition-all shadow-md disabled:opacity-50 hover:border-white/20"
                                 />
@@ -640,6 +1254,7 @@ function MatchReport() {
                                     value={scores.away}
                                     onChange={(e) => canEditScores && setScores({...scores, away: Math.max(0, parseInt(e.target.value) || 0)})}
                                     maxLength={2}
+                                    min="0"
                                     disabled={!canEditScores}
                                     className="w-10 h-10 sm:w-12 sm:h-12 bg-neutral-highest border border-white/10 text-center text-lg sm:text-3xl font-black text-white outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600 transition-all shadow-md disabled:opacity-50 hover:border-white/20"
                                 />
@@ -651,13 +1266,16 @@ function MatchReport() {
                         <div className="col-span-2 flex flex-col items-center min-w-0">
                             <div className="w-12 h-12 sm:w-20 sm:h-20 bg-neutral-800/40 p-1.5 flex items-center justify-center mb-2 shadow-inner">
                                 <img 
-                                    src={match.awayLogo} 
+                                    src={awayClub?.logoUrl || match.awayLogo} 
                                     alt="Away" 
                                     className="w-full h-full object-contain" 
                                 />
                             </div>
-                            <span className="text-[10px] sm:text-xs font-black uppercase text-white tracking-wide text-center truncate w-full px-1">
-                                {match.awayTeamName}
+                            <span 
+                                title={awayClub?.nameEn || match.awayTeamName}
+                                className="text-[10px] sm:text-xs font-black uppercase text-white tracking-wide text-center w-full px-1 line-clamp-2 overflow-hidden leading-tight"
+                            >
+                                {awayClub?.nameEn || match.awayTeamName}
                             </span>
                         </div>
                     </div>
@@ -729,7 +1347,7 @@ function MatchReport() {
                     ))}
                 </div>
 
-                <div className="p-6 flex-1 overflow-x-auto">
+                <div className="p-6 flex-1">
                     {/* --- LINEUP TAB --- */}
                     {activeTab === 'lineup' && (<>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8">
@@ -885,23 +1503,31 @@ function MatchReport() {
 
                     {/* --- STATS TAB --- */}
                     {activeTab === 'stats' && (
-                        <div className="max-w-2xl mx-auto py-4">
+                        <div className="w-full max-w-4xl mx-auto py-4">
                             <div className="flex justify-between items-center mb-8 px-4">
                                 <div className="text-center w-24">
-                                    <img src={match.homeLogo} className="w-10 h-10 object-contain mx-auto mb-2" alt="" />
-                                    <p className="text-[10px] font-black uppercase text-red-600 truncate">{match.homeTeamName}</p>
+                                    <img src={homeClub?.logoUrl || match.homeLogo} className="w-10 h-10 object-contain mx-auto mb-2" alt="" />
+                                    <p title={homeClub?.nameEn || match.homeTeamName} className="text-[10px] font-black uppercase text-red-600 line-clamp-2 overflow-hidden leading-tight">{homeClub?.nameEn || match.homeTeamName}</p>
                                 </div>
-                                <h3 className="text-xs font-black uppercase text-neutral-400 tracking-[0.3em]">Team Summary</h3>
+                                <div className="flex flex-col items-center gap-2">
+                                    <h3 className="text-xs font-black uppercase text-neutral-400 tracking-[0.3em]">Team Summary</h3>
+                                    {canEditScores && (
+                                        <label className="cursor-pointer flex items-center justify-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-[9px] font-black uppercase text-white transition-all shadow-lg border border-white/5">
+                                            <input type="file" className="hidden" accept="image/*" onChange={handleScanWithTesseract} />
+                                            <Scan size={12} /> Auto Scan Match Report
+                                        </label>
+                                    )}
+                                </div>
                                 <div className="text-center w-24">
-                                    <img src={match.awayLogo} className="w-10 h-10 object-contain mx-auto mb-2" alt="" />
-                                    <p className="text-[10px] font-black uppercase text-blue-500 truncate">{match.awayTeamName}</p>
+                                    <img src={awayClub?.logoUrl || match.awayLogo} className="w-10 h-10 object-contain mx-auto mb-2" alt="" />
+                                    <p title={awayClub?.nameEn || match.awayTeamName} className="text-[10px] font-black uppercase text-blue-500 line-clamp-2 overflow-hidden leading-tight">{awayClub?.nameEn || match.awayTeamName}</p>
                                 </div>
                             </div>
 
                             <div className="space-y-4">
                                 {[
                                     { k: 'possession', l: 'Possession %' },
-                                    { k: 'ballRecovery', l: 'Recovery Time (s)' },
+                                    { k: 'ballRecoveryTime', l: 'Recovery Time (s)' },
                                     { k: 'shots', l: 'Shots' },
                                     { k: 'expectedGoals', l: 'Expected Goals (xG)' },
                                     { k: 'passes', l: 'Passes' },
@@ -909,11 +1535,11 @@ function MatchReport() {
                                     { k: 'tacklesWon', l: 'Tackles Won' },
                                     { k: 'interceptions', l: 'Interceptions' },
                                     { k: 'saves', l: 'Saves' },
-                                    { k: 'fouls', l: 'Fouls' },
+                                    { k: 'foulsCommitted', l: 'Fouls' },
                                     { k: 'offsides', l: 'Offsides' },
                                     { k: 'corners', l: 'Corners' },
                                     { k: 'freeKicks', l: 'Free Kicks' },
-                                    { k: 'penaltiesKicks', l: 'Penalties' },
+                                    { k: 'penaltyKicks', l: 'Penalties' },
                                     { k: 'yellowCards', l: 'Yellow Cards' },
                                     { k: 'redCards', l: 'Red Cards' }
                                 ].map((stat) => (
@@ -922,6 +1548,7 @@ function MatchReport() {
                                             type="number" 
                                             step={stat.k === 'expectedGoals' ? "0.1" : "1"}
                                             disabled={!canEditScores}
+                                            min="0"
                                             value={matchStats.home[stat.k] ?? 0}
                                             onChange={(e) => {
                                                 if (!canEditScores) return;
@@ -931,7 +1558,7 @@ function MatchReport() {
                                                 if (stat.k === 'expectedGoals') {
                                                     val = parseFloat(rawVal) || 0;
                                                 } else {
-                                                    val = parseInt(rawVal) || 0;
+                                                    val = Math.max(0, parseInt(rawVal) || 0);
                                                 }
 
                                                 if (stat.k === 'possession') {
@@ -945,7 +1572,7 @@ function MatchReport() {
                                                     setMatchStats({ ...matchStats, home: { ...matchStats.home, [stat.k]: val } });
                                                 }
                                             }}
-                                            className={`w-16 h-10 bg-black/40 text-center text-sm font-black border transition-all outline-none rounded-none ${canEditScores ? 'border-white/10 focus:border-red-600 text-white' : 'border-transparent text-neutral-500'}`}
+                                            className={`w-16 h-10 bg-black/40 text-center text-sm font-black border transition-all outline-none rounded-none ${canEditScores ? 'border-white/10 focus:border-red-600 text-white' : 'border-transparent text-neutral-500'} ${teamLowConfidenceFields[`home_${stat.k}`] ? 'bg-yellow-500/20 ring-1 ring-yellow-500/50' : ''}`}
                                         />
                                         <div className="flex-1 text-center">
                                             <div className="text-[10px] font-black uppercase text-neutral-500 group-hover:text-white transition-colors tracking-widest">
@@ -957,6 +1584,7 @@ function MatchReport() {
                                             type="number" 
                                             step={stat.k === 'expectedGoals' ? "0.1" : "1"}
                                             disabled={!canEditScores}
+                                            min="0"
                                             value={matchStats.away[stat.k] ?? 0}
                                             onChange={(e) => {
                                                 if (!canEditScores) return;
@@ -966,7 +1594,7 @@ function MatchReport() {
                                                 if (stat.k === 'expectedGoals') {
                                                     val = parseFloat(rawVal) || 0;
                                                 } else {
-                                                    val = parseInt(rawVal) || 0;
+                                                    val = Math.max(0, parseInt(rawVal) || 0);
                                                 }
 
                                                 if (stat.k === 'possession') {
@@ -980,7 +1608,7 @@ function MatchReport() {
                                                     setMatchStats({ ...matchStats, away: { ...matchStats.away, [stat.k]: val } });
                                                 }
                                             }}
-                                            className={`w-16 h-10 bg-black/40 text-center text-sm font-black border transition-all outline-none rounded-none ${canEditScores ? 'border-white/10 focus:border-blue-500 text-white' : 'border-transparent text-neutral-500'}`}
+                                            className={`w-16 h-10 bg-black/40 text-center text-sm font-black border transition-all outline-none rounded-none ${canEditScores ? 'border-white/10 focus:border-blue-500 text-white' : 'border-transparent text-neutral-500'} ${teamLowConfidenceFields[`away_${stat.k}`] ? 'bg-yellow-500/20 ring-1 ring-yellow-500/50' : ''}`}
                                         />
                                     </div>
                                 ))}
@@ -993,132 +1621,40 @@ function MatchReport() {
                         <div className="space-y-12">
                             {/* HOME PLAYERS */}
                             {(userRole === 'admin' || userRole === 'home' || userRole === 'viewer') && (
-                            <div>
-                                <h3 className="text-xs font-black uppercase text-red-600 mb-4 sticky left-0">Home Player Stats</h3>
-                                <div className="overflow-x-auto pb-4 border border-white/5">
-                                    <table className="w-full text-left border-collapse whitespace-nowrap">
-                                        <thead>
-                                            <tr className="bg-black text-[9px] font-black uppercase text-neutral-400">
-                                                <th className="p-3 sticky left-0 bg-[#0f0f0f] z-10 w-32 border-r border-white/10">Player</th>
-                                                <th className="p-3 text-center min-w-[60px]">Rating</th>
-                                                <th className="p-3 text-center min-w-[60px]">Goals</th>
-                                                <th className="p-3 text-center min-w-[60px]">Assists</th>
-                                                <th className="p-3 text-center min-w-[60px]">Shots</th>
-                                                <th className="p-3 text-center min-w-[80px]">Shot Acc%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Passes</th>
-                                                <th className="p-3 text-center min-w-[80px]">Pass Acc%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Dribbles</th>
-                                                <th className="p-3 text-center min-w-[80px]">Drib Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Tackles</th>
-                                                <th className="p-3 text-center min-w-[80px]">Tac Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px] text-yellow-500">YC</th>
-                                                <th className="p-3 text-center min-w-[60px] text-red-500">RC</th>
-                                                <th className="p-3 text-center min-w-[60px]">Fouls</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">Saves</th>
-                                                <th className="p-3 text-center min-w-[80px] bg-blue-900/20">Sv Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">G.Conc</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">CS</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-white/5">
-                                            {homeLineup.map((p) => (
-                                                <tr key={p.playerId} className={`hover:bg-white/5 ${!canEditHome ? 'opacity-50 pointer-events-none' : ''}`}>
-                                                    <td className="p-2 sticky left-0 bg-[#161616] border-r border-white/10 z-10">
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="w-5 h-5 bg-neutral-800 flex items-center justify-center text-[9px] font-bold rounded-full">{p.number}</div>
-                                                            <span className="text-[10px] font-bold truncate w-24">{p.name}</span>
-                                                        </div>
-                                                    </td>
-                                                    <td className="p-2"><input type="number" max="10" step="0.1" value={p.stats.rating} onChange={(e) => updatePlayerStat('home', p.playerId, 'rating', e.target.value)} className={`w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none ${getRatingColor(p.stats.rating)}`} /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.goals} onChange={(e) => updatePlayerStat('home', p.playerId, 'goals', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.assists} onChange={(e) => updatePlayerStat('home', p.playerId, 'assists', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.shots} onChange={(e) => updatePlayerStat('home', p.playerId, 'shots', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.shotAcc} onChange={(e) => updatePlayerStat('home', p.playerId, 'shotAcc', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.passes} onChange={(e) => updatePlayerStat('home', p.playerId, 'passes', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.passAcc} onChange={(e) => updatePlayerStat('home', p.playerId, 'passAcc', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.dribbles} onChange={(e) => updatePlayerStat('home', p.playerId, 'dribbles', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.dribbleSuccess} onChange={(e) => updatePlayerStat('home', p.playerId, 'dribbleSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.tackles} onChange={(e) => updatePlayerStat('home', p.playerId, 'tackles', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.tackleSuccess} onChange={(e) => updatePlayerStat('home', p.playerId, 'tackleSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.yellow} onChange={(e) => updatePlayerStat('home', p.playerId, 'yellow', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-yellow-500 outline-none text-yellow-500" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.red} onChange={(e) => updatePlayerStat('home', p.playerId, 'red', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-500 outline-none text-red-500" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.fouls} onChange={(e) => updatePlayerStat('home', p.playerId, 'fouls', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    {/* GK Stats */}
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.saves} onChange={(e) => updatePlayerStat('home', p.playerId, 'saves', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.saveSuccess} onChange={(e) => updatePlayerStat('home', p.playerId, 'saveSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.goalsConceded} onChange={(e) => updatePlayerStat('home', p.playerId, 'goalsConceded', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.cleanSheet} onChange={(e) => updatePlayerStat('home', p.playerId, 'cleanSheet', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
+                                <div>
+                                    <h3 className="text-xs font-black uppercase text-red-600 mb-4 tracking-wider flex items-center gap-2">
+                                        <span className="w-2 h-2 bg-red-600 inline-block"></span>
+                                        Home Player Stats
+                                    </h3>
+                                    <CompactDynamicTable 
+                                        lineup={homeLineup} 
+                                        canEdit={canEditHome} 
+                                        teamType="home" 
+                                        updatePlayerStat={updatePlayerStat} 
+                                        getRatingColor={getRatingColor} 
+                                        handleOCR={handleOCR}
+                                        lowConfidenceFields={lowConfidenceFields}
+                                    />
                                 </div>
-                            </div>
                             )}
 
                             {/* AWAY PLAYERS */}
                             {(userRole === 'admin' || userRole === 'away' || userRole === 'viewer') && (
-                            <div>
-                                <h3 className="text-xs font-black uppercase text-blue-500 mb-4 sticky left-0">Away Player Stats</h3>
-                                <div className="overflow-x-auto pb-4 border border-white/5">
-                                    <table className="w-full text-left border-collapse whitespace-nowrap">
-                                        <thead>
-                                            <tr className="bg-black text-[9px] font-black uppercase text-neutral-400">
-                                                <th className="p-3 sticky left-0 bg-[#0f0f0f] z-10 w-32 border-r border-white/10">Player</th>
-                                                <th className="p-3 text-center min-w-[60px]">Rating</th>
-                                                <th className="p-3 text-center min-w-[60px]">Goals</th>
-                                                <th className="p-3 text-center min-w-[60px]">Assists</th>
-                                                <th className="p-3 text-center min-w-[60px]">Shots</th>
-                                                <th className="p-3 text-center min-w-[80px]">Shot Acc%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Passes</th>
-                                                <th className="p-3 text-center min-w-[80px]">Pass Acc%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Dribbles</th>
-                                                <th className="p-3 text-center min-w-[80px]">Drib Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px]">Tackles</th>
-                                                <th className="p-3 text-center min-w-[80px]">Tac Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px] text-yellow-500">YC</th>
-                                                <th className="p-3 text-center min-w-[60px] text-red-500">RC</th>
-                                                <th className="p-3 text-center min-w-[60px]">Fouls</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">Saves</th>
-                                                <th className="p-3 text-center min-w-[80px] bg-blue-900/20">Sv Succ%</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">G.Conc</th>
-                                                <th className="p-3 text-center min-w-[60px] bg-blue-900/20">CS</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-white/5">
-                                            {awayLineup.map((p) => (
-                                                <tr key={p.playerId} className={`hover:bg-white/5 ${!canEditAway ? 'opacity-50 pointer-events-none' : ''}`}>
-                                                    <td className="p-2 sticky left-0 bg-[#161616] border-r border-white/10 z-10">
-                                                        <div className="flex items-center gap-2">
-                                                            <div className="w-5 h-5 bg-neutral-800 flex items-center justify-center text-[9px] font-bold rounded-full">{p.number}</div>
-                                                            <span className="text-[10px] font-bold truncate w-24">{p.name}</span>
-                                                        </div>
-                                                    </td>
-                                                    <td className="p-2"><input type="number" max="10" step="0.1" value={p.stats.rating} onChange={(e) => updatePlayerStat('away', p.playerId, 'rating', e.target.value)} className={`w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none ${getRatingColor(p.stats.rating)}`} /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.goals} onChange={(e) => updatePlayerStat('away', p.playerId, 'goals', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.assists} onChange={(e) => updatePlayerStat('away', p.playerId, 'assists', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.shots} onChange={(e) => updatePlayerStat('away', p.playerId, 'shots', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.shotAcc} onChange={(e) => updatePlayerStat('away', p.playerId, 'shotAcc', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.passes} onChange={(e) => updatePlayerStat('away', p.playerId, 'passes', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.passAcc} onChange={(e) => updatePlayerStat('away', p.playerId, 'passAcc', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.dribbles} onChange={(e) => updatePlayerStat('away', p.playerId, 'dribbles', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.dribbleSuccess} onChange={(e) => updatePlayerStat('away', p.playerId, 'dribbleSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.tackles} onChange={(e) => updatePlayerStat('away', p.playerId, 'tackles', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.tackleSuccess} onChange={(e) => updatePlayerStat('away', p.playerId, 'tackleSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.yellow} onChange={(e) => updatePlayerStat('away', p.playerId, 'yellow', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-yellow-500 outline-none text-yellow-500" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.red} onChange={(e) => updatePlayerStat('away', p.playerId, 'red', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-500 outline-none text-red-500" /></td>
-                                                    <td className="p-2"><input type="number" value={p.stats.fouls} onChange={(e) => updatePlayerStat('away', p.playerId, 'fouls', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-red-600 outline-none" /></td>
-                                                    {/* GK Stats */}
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.saves} onChange={(e) => updatePlayerStat('away', p.playerId, 'saves', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.saveSuccess} onChange={(e) => updatePlayerStat('away', p.playerId, 'saveSuccess', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.goalsConceded} onChange={(e) => updatePlayerStat('away', p.playerId, 'goalsConceded', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                    <td className="p-2 bg-blue-900/10"><input type="number" value={p.stats.cleanSheet} onChange={(e) => updatePlayerStat('away', p.playerId, 'cleanSheet', e.target.value)} className="w-full bg-transparent text-center text-xs font-bold border-b border-transparent focus:border-blue-500 outline-none" /></td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
+                                <div>
+                                    <h3 className="text-xs font-black uppercase text-blue-500 mb-4 tracking-wider flex items-center gap-2">
+                                        <span className="w-2 h-2 bg-blue-500 inline-block"></span>
+                                        Away Player Stats
+                                    </h3>
+                                    <CompactDynamicTable 
+                                        lineup={awayLineup} 
+                                        canEdit={canEditAway} 
+                                        teamType="away" 
+                                        updatePlayerStat={updatePlayerStat} 
+                                        getRatingColor={getRatingColor} 
+                                        handleOCR={handleOCR}
+                                        lowConfidenceFields={lowConfidenceFields}
+                                    />
                                 </div>
-                            </div>
                             )}
                         </div>
                     )}
@@ -1142,7 +1678,7 @@ function MatchReport() {
                             <div className="flex items-center justify-between px-8 py-4 bg-black/40 border border-white/5">
                                 <div className="text-center">
                                     <div className="text-2xl font-black text-red-600">{h2hStats.homeWins}</div>
-                                    <div className="text-[9px] font-bold uppercase text-neutral-500">{match.homeTeamName} Wins</div>
+                                    <div className="text-[9px] font-bold uppercase text-neutral-500">{homeClub?.nameEn || match.homeTeamName} Wins</div>
                                 </div>
                                 <div className="text-center border-x border-white/10 px-8">
                                     <div className="text-xl font-black text-white">{h2hStats.draws}</div>
@@ -1150,7 +1686,7 @@ function MatchReport() {
                                 </div>
                                 <div className="text-center">
                                     <div className="text-2xl font-black text-blue-500">{h2hStats.awayWins}</div>
-                                    <div className="text-[9px] font-bold uppercase text-neutral-500">{match.awayTeamName} Wins</div>
+                                    <div className="text-[9px] font-bold uppercase text-neutral-500">{awayClub?.nameEn || match.awayTeamName} Wins</div>
                                 </div>
                             </div>
 
@@ -1189,7 +1725,7 @@ function MatchReport() {
                                                 
                                                 <div className="flex-1 flex items-center justify-center gap-4">
                                                     <div className="flex items-center gap-2 w-1/3 justify-end">
-                                                        <span className={`text-[10px] font-bold uppercase truncate ${h.homeTeamId === match.homeTeamId ? 'text-red-600' : 'text-white'}`}>{h.homeTeamName}</span>
+                                                        <span title={h.homeTeamName} className={`text-[10px] font-bold uppercase line-clamp-2 overflow-hidden leading-tight text-right ${h.homeTeamId === match.homeTeamId ? 'text-red-600' : 'text-white'}`}>{h.homeTeamName}</span>
                                                         <img src={h.homeLogo} className="w-6 h-6 object-contain" alt="" />
                                                     </div>
                                                     
@@ -1199,7 +1735,7 @@ function MatchReport() {
 
                                                     <div className="flex items-center gap-2 w-1/3 justify-start">
                                                         <img src={h.awayLogo} className="w-6 h-6 object-contain" alt="" />
-                                                        <span className={`text-[10px] font-bold uppercase truncate ${h.awayTeamId === match.homeTeamId ? 'text-red-600' : 'text-white'}`}>{h.awayTeamName}</span>
+                                                        <span title={h.awayTeamName} className={`text-[10px] font-bold uppercase line-clamp-2 overflow-hidden leading-tight text-left ${h.awayTeamId === match.homeTeamId ? 'text-red-600' : 'text-white'}`}>{h.awayTeamName}</span>
                                                     </div>
                                                 </div>
 

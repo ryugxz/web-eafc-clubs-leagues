@@ -287,6 +287,14 @@ function ClubDetails() {
         const matchesSnap = await getDocs(matchesQ);
         const allMatches = matchesSnap.docs.map(d => ({ id: d.id, ...d.data() }));
 
+        // Fetch all players for this club to get latest identity info
+        const playersSnap = await getDocs(query(collection(db, "players"), where("clubId", "==", id)));
+        const clubPlayersMap = {};
+        playersSnap.docs.forEach(d => {
+          const data = d.data();
+          clubPlayersMap[d.id] = { name: data.psnID || data.eagameID || "Unknown", photo: data.profilePicture };
+        });
+
         const myResults = [];
         const myFixtures = [];
         const playerStats = {}; 
@@ -363,7 +371,14 @@ function ClubDetails() {
               const lineup = isHome ? match.homeLineup : match.awayLineup;
               if (lineup) {
                 lineup.forEach(p => {
-                  if (!playerStats[p.playerId]) playerStats[p.playerId] = { id: p.playerId, name: p.name, photo: p.photo || defaultPortrait, goals: 0, assists: 0, cleanSheets: 0 };
+                  if (!playerStats[p.playerId]) {
+                    playerStats[p.playerId] = { 
+                      id: p.playerId, 
+                      name: clubPlayersMap[p.playerId]?.name || p.name, 
+                      photo: clubPlayersMap[p.playerId]?.photo || p.photo || defaultPortrait, 
+                      goals: 0, assists: 0, cleanSheets: 0 
+                    };
+                  }
                   playerStats[p.playerId].goals += parseInt(p.stats.goals) || 0;
                   playerStats[p.playerId].assists += parseInt(p.stats.assists) || 0;
                   playerStats[p.playerId].cleanSheets += parseInt(p.stats.cleanSheet) || 0;

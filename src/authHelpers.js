@@ -16,8 +16,8 @@ export async function createPlayerDocIfNotExists(user, extra = {}) {
     position: '',
     shirtNumber: '',
     nationality: '',
-    // profilePicture: user.photoURL || '', // เราจะไม่ตั้งค่า profilePicture จาก Google โดยอัตโนมัติอีกต่อไป
-    profilePicture: '', // เริ่มต้นเป็นค่าว่าง ให้ผู้ใช้เลือกเองในภายหลัง
+    // profilePicture: user.photoURL || '',
+    profilePicture: '',
     role: 'Player',
     createdAt: new Date(),
   };

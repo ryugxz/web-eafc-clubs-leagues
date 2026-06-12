@@ -33,7 +33,7 @@ function Navbar({ user }) {
         <div className="flex min-w-max md:container md:mx-auto">
           <div className="px-5 py-2.5 bg-red-600 cursor-pointer hover:bg-red-700 transition duration-300">League 1</div>
           <div className="px-5 py-2.5 border-r border-neutral-highest cursor-pointer hover:bg-neutral-higher transition text-neutral-high">League 2</div>
-          <div className="px-5 py-2.5 border-r border-neutral-highest cursor-pointer hover:bg-neutral-higher transition text-yellow-500">🏆 League Cup</div>
+          <div className="px-5 py-2.5 border-r border-neutral-highest cursor-pointer hover:bg-neutral-higher transition text-yellow-500">League Cup</div>
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { auth, db, googleProvider } from './firebase';
 import { createUserWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
+import { doc, setDoc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 
 function Register() {
@@ -16,6 +16,16 @@ function Register() {
     if (!gameID) return alert("กรุณากรอก ID เกมของคุณ");
 
     try {
+      // Check for duplicate gameID across both psnID and eagameID fields
+      const q1 = query(collection(db, "players"), where("eagameID", "==", gameID));
+      const q2 = query(collection(db, "players"), where("psnID", "==", gameID));
+
+      const [snap1, snap2] = await Promise.all([getDocs(q1), getDocs(q2)]);
+
+      if (!snap1.empty || !snap2.empty) {
+        alert("Game ID นี้ถูกใช้ไปแล้ว กรุณาใช้ Game ID อื่น");
+        return;
+      }
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
 
@@ -113,17 +123,19 @@ function Register() {
 
           <input 
             type="text" 
+            value={gameID}
             placeholder={idType === 'ea' ? "EA Game ID" : "PlayStation Network ID"} 
             className="w-full p-3 bg-neutral-highest border rounded-none border-white/10 text-white placeholder-neutral-high focus:ring-2 focus:ring-red-600 outline-none font-bold transition"
-            onChange={(e) => setGameID(e.target.value)}
+            onChange={(e) => setGameID(e.target.value.replace(/[^a-zA-Z0-9_.-]/g, ''))}
             required
           />
 
           <input 
             type="email" 
+            value={email}
             placeholder="Email" 
             className="w-full p-3 bg-neutral-highest border rounded-none border-white/10 text-white placeholder-neutral-high focus:ring-2 focus:ring-red-600 outline-none transition"
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => setEmail(e.target.value.replace(/[^a-zA-Z0-9@._-]/g, ''))}
             required
           />
 

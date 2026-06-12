@@ -18,6 +18,7 @@ function Statistics() {
   const [modalTitle, setModalTitle] = useState("");
   const [modalData, setModalData] = useState([]);
   const [modalType, setModalType] = useState("player"); // 'player' or 'club'
+  const [modalUnit, setModalUnit] = useState("");
 
   // --- Fetch Data ---
   useEffect(() => {
@@ -91,6 +92,7 @@ function Statistics() {
             id: clubId,
             name: clubs[clubId]?.nameEn || "Unknown",
             logo: clubs[clubId]?.logoUrl,
+            clubColor: clubs[clubId]?.primaryColor || clubs[clubId]?.themeColor || clubs[clubId]?.color || "#262626",
             goals: 0, assists: 0, shots: 0, penalties: 0, 
             passes: 0, passSuccessSum: 0, matchesPlayed: 0,
             possessionSum: 0, tackles: 0, fouls: 0, yellow: 0, red: 0,
@@ -145,6 +147,7 @@ function Statistics() {
               clubId: clubId,
               clubLogo: clubs[clubId]?.logoUrl,
               clubName: clubs[clubId]?.nameEn || "Unknown",
+              clubColor: clubs[clubId]?.primaryColor || clubs[clubId]?.themeColor || clubs[clubId]?.color || "#262626",
               goals: 0, assists: 0, shots: 0, penalties: 0,
               passes: 0, passAccSum: 0, matchesPlayed: 0,
               tackles: 0, fouls: 0, yellow: 0, red: 0,
@@ -201,49 +204,132 @@ function Statistics() {
     return [...data].sort((a, b) => parseFloat(b[key]) - parseFloat(a[key])).slice(0, count);
   };
 
-  const openFullList = (title, data, type) => {
+  const openFullList = (title, data, type, dataKey, unit = "") => {
     setModalTitle(title);
-    setModalData(data);
+    setModalData([]);
     setModalType(type);
+    setModalUnit(unit);
+    
+    const sortedData = [...data].sort((a, b) => parseFloat(b[dataKey]) - parseFloat(a[dataKey]));
+    const mappedData = sortedData.map(item => ({
+      ...item,
+      displayValue: item[dataKey]
+    }));
+    
+    setModalData(mappedData);
     setModalOpen(true);
   };
 
   // --- Render Components ---
-  const StatCard = ({ title, icon: Icon, data, dataKey, type, unit = "" }) => {
+  const StatCard = ({ title, data, dataKey, type, unit = "" }) => {
     const top3 = getTop(data, dataKey, 3);
+    const rank1 = top3[0];
+    const rank2 = top3[1];
+    const rank3 = top3[2];
+
+    const themeColor = rank1?.clubColor || rank1?.color || "#262626";
+
     return (
-      <div className="bg-neutral-higher border border-white/5 shadow-lg flex flex-col h-full">
-        <div className="p-4 border-b border-white/5 flex items-center gap-2">
-          {Icon && <Icon className="text-red-600" size={18} />}
-          <h3 className="text-xs font-black uppercase tracking-widest text-neutral-200">{title}</h3>
-        </div>
-        <div className="flex-1 p-2 space-y-1">
-          {top3.map((item, idx) => (
-            <div key={idx} className="flex items-center justify-between p-2 bg-neutral-highest/50 border border-white/5">
-              <div className="flex items-center gap-3 overflow-hidden">
-                <span className={`text-xs font-black w-4 text-center ${idx === 0 ? 'text-yellow-500' : idx === 1 ? 'text-gray-400' : 'text-orange-700'}`}>{idx + 1}</span>
-                <img src={type === 'player' ? item.photo : item.logo} className="w-8 h-8 object-cover border border-white/10 bg-black" alt="" />
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold uppercase truncate text-white">{item.name}</p>
-                  {type === 'player' && item.clubLogo && (
-                    <img src={item.clubLogo} className="w-3 h-3 object-contain inline-block mt-1" alt="" />
-                  )}
-                </div>
+      <div className="bg-[#1a1a1a] border border-white/5 shadow-xl flex flex-col h-full overflow-hidden">
+        
+        {/* ================= RANK 1 SECTION ================= */}
+        {rank1 ? (
+          <div className="flex flex-col select-none">
+            <div 
+              className="h-32 p-4 relative overflow-hidden flex flex-col justify-between transition-all duration-300 group"
+              style={{ backgroundColor: themeColor }}
+            >
+              <div className="absolute inset-0 opacity-10 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-white via-transparent to-transparent pointer-events-none"></div>
+
+              <div className="flex justify-between items-start relative z-20">
+                <h2 className="text-xl font-black uppercase tracking-wider text-white drop-shadow-sm">{title}</h2>
               </div>
-              <div className="text-right pl-2">
-                <span className="text-sm font-black text-white block leading-none">{item[dataKey]}</span>
-                {unit && <span className="text-[9px] text-neutral-500 font-bold">{unit}</span>}
+
+              <div className="flex justify-between items-start relative z-20">
+                {(rank1.clubLogo) && (
+                  <img src={type === 'player' ? rank1.clubLogo : rank1.logo} className="w-10 h-10 object-contain drop-shadow-md" alt="" />
+                )}
+              </div>
+
+              <div className={`absolute bottom-0 z-10 h-[90%] flex items-end ${type === 'player' ? 'right-2 justify-end w-auto' : 'left-1/2 -translate-x-1/2 justify-center w-full'}`}>
+                <img 
+                  src={type === 'player' ? rank1.photo : rank1.logo} 
+                  className={`h-full w-auto object-contain object-bottom transition-transform duration-300 group-hover:scale-105 ${type === 'club' ? 'opacity-40 p-2' : ''}`} 
+                  style={type === 'player' ? { maskImage: 'linear-gradient(to top, transparent 0%, black 15%)', WebkitMaskImage: 'linear-gradient(to top, transparent 0%, black 15%)' } : {}}
+                  alt="" 
+                />
               </div>
             </div>
-          ))}
-          {top3.length === 0 && <div className="text-center py-6 text-[10px] text-neutral-600 font-bold uppercase">No Data</div>}
+
+            <div 
+              className="flex justify-between px-4 py-3 border-b border-white/5"
+              style={{ backgroundColor: `${themeColor}cc`, backgroundImage: 'linear-gradient(to top, rgba(0,0,0,0.2), rgba(0,0,0,0))' }}
+            >
+              <div className="flex items-baseline gap-2 min-w-0 relative z-20">
+                <span className="text-lg font-bold text-white/90">1</span>
+                <span className="text-lg font-bold uppercase tracking-wide text-white truncate max-w-[140px]">
+                  {rank1.name}
+                </span>
+              </div>
+              <div className="text-right relative z-20">
+                <span className="text-2xl font-black text-white tracking-tighter leading-none block">
+                  {rank1[dataKey]}
+                  {unit && <span className="text-[10px] font-bold text-white/70 ml-0.5">{unit}</span>}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="h-44 flex items-center justify-center text-neutral-600 text-xs font-bold uppercase">No Data</div>
+        )}
+
+        {/* ================= RANK 2 & 3 LIST SECTION ================= */}
+        <div className="flex-1 bg-[#151515]">
+          {rank2 && (
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/5 hover:bg-white/[0.02] transition-colors">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <span className="text-xs font-bold text-neutral-500 w-3 text-center">2</span>
+                {type === 'player' && (
+                  <img src={rank2.photo} className="w-7 h-7 object-cover bg-neutral-900 border border-white/10 rounded-full" alt="" />
+                )}
+                <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-200 truncate max-w-[130px]">{rank2.name}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                {(rank2.clubLogo || rank2.logo) && (
+                  <img src={type === 'player' ? rank2.clubLogo : rank2.logo} className="w-6 h-6 object-contain opacity-80" alt="" />
+                )}
+                <span className="text-xs font-black text-neutral-300 w-8 text-right">{rank2[dataKey]}</span>
+              </div>
+            </div>
+          )}
+
+          {rank3 && (
+            <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/5 hover:bg-white/[0.02] transition-colors">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <span className="text-xs font-bold text-neutral-500 w-3 text-center">3</span>
+                {type === 'player' && (
+                  <img src={rank3.photo} className="w-7 h-7 object-cover bg-neutral-900 border border-white/10 rounded-full" alt="" />
+                )}
+                <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-200 truncate max-w-[130px]">{rank3.name}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                {(rank3.clubLogo || rank3.logo) && (
+                  <img src={type === 'player' ? rank3.clubLogo : rank3.logo} className="w-6 h-6 object-contain opacity-80" alt="" />
+                )}
+                <span className="text-xs font-black text-neutral-300 w-8 text-right">{rank3[dataKey]}</span>
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* ================= SHOW FULL LIST BUTTON ================= */}
         <button 
-          onClick={() => openFullList(title, [...data].sort((a, b) => b[dataKey] - a[dataKey]), type)}
-          className="w-full py-3 text-[9px] font-black uppercase text-neutral-500 hover:text-white hover:bg-red-600 transition-colors border-t border-white/5"
+          onClick={() => openFullList(title, [...data].sort((a, b) => b[dataKey] - a[dataKey]), type, dataKey, unit)}
+          className="w-full py-3 bg-[#111111] hover:bg-red-600 text-neutral-500 hover:text-white text-[10px] font-black uppercase tracking-wider transition-all border-t border-white/5 text-center block"
         >
-          Show Full List
+          Show full list
         </button>
+
       </div>
     );
   };
@@ -253,38 +339,57 @@ function Statistics() {
     const top = getTop(data, dataKey, 1)[0];
     if (!top) return <div className="bg-neutral-higher h-32 flex items-center justify-center text-neutral-500 border border-white/5">No Data</div>;
 
+    const themeColor = top.clubColor || "#262626";
+
     return (
-      <div className="bg-neutral-higher border border-white/5 p-4 relative overflow-hidden group h-36">
-        <h3 className="text-[14px] font-black uppercase tracking-widest text-neutral-400 mb-2 relative z-20">{title}</h3>
-        
-        {/* Team Logo (Center Left) */}
-        {/* <div className="absolute left-2 top-1/2 -translate-y-1/2 z-10 opacity-30 group-hover:opacity-50 transition-opacity">
-           <img src={top.clubLogo} className="w-12 h-12 object-contain grayscale" alt="" />
-        </div> */}
+      <div className="bg-[#1a1a1a] border border-white/5 shadow-xl flex flex-col overflow-hidden">
+        <div className="flex flex-col select-none">
+          <div 
+            className="h-32 p-4 relative overflow-hidden flex flex-col justify-between transition-all duration-300 group"
+            style={{ backgroundColor: themeColor }}
+          >
+            <div className="absolute inset-0 opacity-10 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-white via-transparent to-transparent pointer-events-none"></div>
 
-        <span className="text-3xl font-black text-white block leading-none drop-shadow-md">
-            {top[dataKey]}<span className="text-xs ml-1 align-top text-neutral-400">{unit}</span>
-        </span>
+            <div className="flex justify-between items-start relative z-20">
+              <h2 className="text-lg font-black uppercase tracking-wider text-white drop-shadow-sm">{title}</h2>
+            </div>
 
-        {/* Profile Pic (Center Right) */}
-        <div className="absolute right-2 bottom-0 z-10">
-           <img src={top.photo} className="w-28 h-28 object-cover object-top mask-gradient-b" alt="" />
-        </div>
+            <div className="flex justify-between items-start relative z-20">
+              {top.clubLogo && (
+                <img src={top.clubLogo} className="w-10 h-10 object-contain drop-shadow-md" alt="" />
+              )}
+            </div>
 
-        {/* Stat Value (Right) */}
-        <div className="absolute right-4 top-4 z-20 text-right">
-           
-        </div>
+            <div className="absolute right-2 bottom-0 z-10 h-[90%] flex items-end">
+              <img 
+                src={top.photo} 
+                className="h-full w-auto object-contain object-bottom transition-transform duration-300 group-hover:scale-105" 
+                style={{ maskImage: 'linear-gradient(to top, transparent 0%, black 15%)', WebkitMaskImage: 'linear-gradient(to top, transparent 0%, black 15%)' }}
+                alt="" 
+              />
+            </div>
+          </div>
 
-        {/* Rank & Name (Bottom Left) */}
-        <div className="absolute bottom-3 left-4 z-20">
-           <div className="flex gap-2">
-              <span className="text-2xl font-black text-white-600 leading-[0.7]">1</span>
+          <div 
+            className="flex items-center justify-between px-4 py-3"
+            style={{ backgroundColor: `${themeColor}cc`, backgroundImage: 'linear-gradient(to top, rgba(0,0,0,0.2), rgba(0,0,0,0))' }}
+          >
+            <div className="flex items-baseline gap-2 min-w-0 relative z-20">
+              <span className="text-lg font-bold text-white/90">1</span>
               <div className="flex flex-col">
-                 <span className="text-sm font-black uppercase text-white leading-none truncate max-w-[120px]">{top.name}</span>
-                 <span className="text-[9px] font-bold text-neutral-500 uppercase">{top.clubName}</span>
+                <span className="text-lg font-bold uppercase tracking-wide text-white truncate max-w-[140px]">
+                  {top.name}
+                </span>
+                <span className="text-[9px] font-bold text-white/60 uppercase">{top.clubName}</span>
               </div>
-           </div>
+            </div>
+            <div className="text-right relative z-20">
+              <span className="text-3xl font-black text-white tracking-tighter leading-none block">
+                {top[dataKey]}
+                {unit && <span className="text-[10px] font-bold text-white/70 ml-0.5">{unit}</span>}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -294,24 +399,47 @@ function Statistics() {
     const top = getTop(data, dataKey, 1)[0];
     if (!top) return <div className="bg-neutral-higher h-32 flex items-center justify-center text-neutral-500 border border-white/5">No Data</div>;
 
+    const themeColor = top.clubColor || "#262626";
+
     return (
-      <div className="bg-neutral-higher border border-white/5 p-4 relative overflow-hidden group h-36">
-        <h3 className="text-[14px] font-black uppercase tracking-widest text-neutral-400 mb-2 relative z-20">{title}</h3>
+      <div className="bg-[#1a1a1a] border border-white/5 shadow-xl flex flex-col overflow-hidden">
+        <div className="flex flex-col select-none">
+          <div 
+            className="h-32 p-4 relative overflow-hidden flex flex-col justify-between transition-all duration-300 group"
+            style={{ backgroundColor: themeColor }}
+          >
+            <div className="absolute inset-0 opacity-10 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-white via-transparent to-transparent pointer-events-none"></div>
 
-        {/* Team Logo (Center) */}
-        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 opacity-40 group-hover:opacity-60 transition-opacity transform group-hover:scale-110 duration-500">
-           <img src={top.logo} className="w-18 h-18 object-contain" alt="" />
-        </div>
+            <div className="flex justify-between items-start relative z-20">
+              <h2 className="text-lg font-black uppercase tracking-wider text-white drop-shadow-sm">{title}</h2>
+            </div>
 
-        {/* Stat Value (Right) */}
-        <div className="absolute right-4 top-1/2 -translate-y-1/2 z-20 text-right">
-           <span className="text-3xl font-black text-white block leading-none drop-shadow-md">{top[dataKey]}<span className="text-xs ml-1 align-top text-neutral-400">{unit}</span></span>
-        </div>
+            <div className="absolute left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 md:right-[95px] bottom-0 z-10 h-[90%] flex items-end justify-center">
+              <img 
+                src={top.logo} 
+                className="h-full w-auto object-contain object-bottom transition-transform duration-300 group-hover:scale-105 opacity-40 p-2" 
+                alt="" 
+              />
+            </div>
+          </div>
 
-        {/* Rank & Team Name (Bottom Left) */}
-        <div className="absolute bottom-3 left-4 z-20 flex items-end gap-2">
-           <span className="text-2xl font-black text-white-600 leading-[0.7]">1</span>
-           <span className="text-sm font-black uppercase text-white leading-none truncate max-w-[150px]">{top.name}</span>
+          <div 
+            className="flex items-center justify-between px-4 py-3"
+            style={{ backgroundColor: `${themeColor}cc`, backgroundImage: 'linear-gradient(to top, rgba(0,0,0,0.2), rgba(0,0,0,0))' }}
+          >
+            <div className="flex items-baseline gap-2 min-w-0 relative z-20">
+              <span className="text-lg font-bold text-white/90">1</span>
+              <span className="text-lg font-bold uppercase tracking-wide text-white truncate max-w-[140px]">
+                {top.name}
+              </span>
+            </div>
+            <div className="text-right relative z-20">
+              <span className="text-3xl font-black text-white tracking-tighter leading-none block">
+                {top[dataKey]}
+                {unit && <span className="text-[10px] font-bold text-white/70 ml-0.5">{unit}</span>}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -352,12 +480,12 @@ function Statistics() {
           </div>
 
           {/* --- TABS --- */}
-          <div className="flex mt-10 border-b border-white/10">
+          <div className="flex flex-wrap mt-10 border-b border-white/10">
             {['overview', 'players', 'clubs'].map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
-                className={`px-8 py-4 text-xs font-black uppercase tracking-[0.2em] transition-all relative ${activeTab === tab ? 'text-white' : 'text-neutral-500 hover:text-neutral-300'}`}
+                className={`px-4 sm:px-8 py-4 text-xs font-black uppercase tracking-[0.2em] transition-all relative ${activeTab === tab ? 'text-white' : 'text-neutral-500 hover:text-neutral-300'}`}
               >
                 {tab}
                 {activeTab === tab && <div className="absolute bottom-0 left-0 w-full h-1 bg-red-600"></div>}
@@ -368,7 +496,7 @@ function Statistics() {
       </div>
 
       {/* --- CONTENT --- */}
-      <div className="container mx-auto max-w-6xl mt-10 px-4">
+      <div className="container mx-auto mt-8 max-w-7xl space-y-4">
         
         {/* TAB: OVERVIEW */}
         {activeTab === 'overview' && (
@@ -377,7 +505,7 @@ function Statistics() {
             {/* Player Stats Section */}
             <div className="space-y-6">
               <h2 className="text-center text-2xl font-black uppercase tracking-tighter text-white">Player Stats</h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <TopPlayerCard title="Goals" data={stats.players} dataKey="goals" />
                 <TopPlayerCard title="Assists" data={stats.players} dataKey="assists" />
                 <TopPlayerCard title="Successful Passes" data={stats.players} dataKey="passAccAvg" unit="%" />
@@ -388,7 +516,7 @@ function Statistics() {
             {/* Club Stats Section */}
             <div className="space-y-6">
               <h2 className="text-center text-2xl font-black uppercase tracking-tighter text-white">Club Stats</h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                 <TopClubCard title="Goals" data={stats.clubs} dataKey="goals" />
                 <TopClubCard title="Shots" data={stats.clubs} dataKey="shots" />
                 <TopClubCard title="Penalties" data={stats.clubs} dataKey="penalties" />
@@ -400,52 +528,52 @@ function Statistics() {
 
         {/* TAB: PLAYERS */}
         {activeTab === 'players' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <StatCard title="Goals" icon={Goal} data={stats.players} dataKey="goals" type="player" />
-            <StatCard title="Assists" icon={Footprints} data={stats.players} dataKey="assists" type="player" />
-            <StatCard title="Shots" icon={Activity} data={stats.players} dataKey="shots" type="player" />
-            <StatCard title="Penalties" icon={Goal} data={stats.players} dataKey="penalties" type="player" />
-            <StatCard title="Successful Passes %" icon={Activity} data={stats.players} dataKey="passAccAvg" type="player" unit="%" />
-            <StatCard title="Tackles Won" icon={Shield} data={stats.players} dataKey="tackles" type="player" />
-            <StatCard title="Fouls Committed" icon={X} data={stats.players} dataKey="fouls" type="player" />
-            <StatCard title="Yellow Cards" icon={Activity} data={stats.players} dataKey="yellow" type="player" />
-            <StatCard title="Red Cards" icon={Activity} data={stats.players} dataKey="red" type="player" />
-            <StatCard title="Distance (km)" icon={Activity} data={stats.players} dataKey="distance" type="player" unit="km" />
-            <StatCard title="Shots Saved" icon={HandMetal} data={stats.players} dataKey="saves" type="player" />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <StatCard title="Goals" data={stats.players} dataKey="goals" type="player" />
+            <StatCard title="Assists" data={stats.players} dataKey="assists" type="player" />
+            <StatCard title="Shots" data={stats.players} dataKey="shots" type="player" />
+            <StatCard title="Penalties" data={stats.players} dataKey="penalties" type="player" />
+            <StatCard title="Successful Passes" data={stats.players} dataKey="passAccAvg" type="player" unit="%" />
+            <StatCard title="Tackles Won" data={stats.players} dataKey="tackles" type="player" />
+            <StatCard title="Fouls Committed" data={stats.players} dataKey="fouls" type="player" />
+            <StatCard title="Yellow Cards" data={stats.players} dataKey="yellow" type="player" />
+            <StatCard title="Red Cards" data={stats.players} dataKey="red" type="player" />
+            <StatCard title="Distance (km)" data={stats.players} dataKey="distance" type="player" unit="km" />
+            <StatCard title="Shots Saved" data={stats.players} dataKey="saves" type="player" />
           </div>
         )}
 
         {/* TAB: CLUBS */}
         {activeTab === 'clubs' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <StatCard title="Goals Scored" icon={Goal} data={stats.clubs} dataKey="goals" type="club" />
-            <StatCard title="Assists" icon={Footprints} data={stats.clubs} dataKey="assists" type="club" />
-            <StatCard title="Shots" icon={Activity} data={stats.clubs} dataKey="shots" type="club" />
-            <StatCard title="Penalties" icon={Goal} data={stats.clubs} dataKey="penalties" type="club" />
-            <StatCard title="Pass Success %" icon={Activity} data={stats.clubs} dataKey="passSuccessAvg" type="club" unit="%" />
-            <StatCard title="Possession %" icon={Activity} data={stats.clubs} dataKey="possessionAvg" type="club" unit="%" />
-            <StatCard title="Tackles Won" icon={Shield} data={stats.clubs} dataKey="tackles" type="club" />
-            <StatCard title="Fouls Committed" icon={X} data={stats.clubs} dataKey="fouls" type="club" />
-            <StatCard title="Yellow Cards" icon={Activity} data={stats.clubs} dataKey="yellow" type="club" />
-            <StatCard title="Red Cards" icon={Activity} data={stats.clubs} dataKey="red" type="club" />
-            <StatCard title="Distance (km)" icon={Activity} data={stats.clubs} dataKey="distance" type="club" unit="km" />
-            <StatCard title="Shots Saved" icon={HandMetal} data={stats.clubs} dataKey="saves" type="club" />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <StatCard title="Goals Scored" data={stats.clubs} dataKey="goals" type="club" />
+            <StatCard title="Assists" data={stats.clubs} dataKey="assists" type="club" />
+            <StatCard title="Shots" data={stats.clubs} dataKey="shots" type="club" />
+            <StatCard title="Penalties" data={stats.clubs} dataKey="penalties" type="club" />
+            <StatCard title="Pass Success %" data={stats.clubs} dataKey="passSuccessAvg" type="club" unit="%" />
+            <StatCard title="Possession %" data={stats.clubs} dataKey="possessionAvg" type="club" unit="%" />
+            <StatCard title="Tackles Won" data={stats.clubs} dataKey="tackles" type="club" />
+            <StatCard title="Fouls Committed" data={stats.clubs} dataKey="fouls" type="club" />
+            <StatCard title="Yellow Cards" data={stats.clubs} dataKey="yellow" type="club" />
+            <StatCard title="Red Cards" data={stats.clubs} dataKey="red" type="club" />
+            <StatCard title="Distance (km)" data={stats.clubs} dataKey="distance" type="club" unit="km" />
+            <StatCard title="Shots Saved" data={stats.clubs} dataKey="saves" type="club" />
           </div>
         )}
-
+        
       </div>
 
       {/* --- FULL LIST MODAL --- */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-neutral-higher w-full max-w-2xl max-h-[80vh] flex flex-col border border-white/10 shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="flex justify-between items-center p-6 border-b border-white/10 bg-neutral-highest">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+          <div className="bg-[#181818] w-full max-w-2xl max-h-[80vh] flex flex-col border border-white/10 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex justify-between items-center p-6 border-b border-white/10 bg-[#111111]">
               <h2 className="text-xl font-black uppercase tracking-tighter text-white">{modalTitle} <span className="text-red-600">Leaderboard</span></h2>
               <button onClick={() => setModalOpen(false)} className="text-neutral-500 hover:text-white transition-colors">
                 <X size={24} />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 no-scrollbar">
+            <div className="flex-1 overflow-y-auto p-6">
               <table className="w-full text-left border-collapse">
                 <thead className="bg-white/5 text-[10px] font-black uppercase text-neutral-400 sticky top-0">
                   <tr>
@@ -456,14 +584,14 @@ function Statistics() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {modalData.slice(0, 10).map((item, idx) => ( // Show top 10 as requested, or more if needed
+                  {modalData.map((item, idx) => ( 
                     <tr key={idx} className="hover:bg-white/5 transition-colors">
                       <td className="p-3 text-center font-black text-neutral-500">{idx + 1}</td>
                       <td className="p-3">
                         <div className="flex items-center gap-3">
                           <img 
                             src={modalType === 'player' ? item.photo : item.logo} 
-                            className="w-8 h-8 object-cover bg-black border border-white/10" 
+                            className={`w-8 h-8 object-cover bg-black border border-white/10 ${modalType === 'player' ? 'rounded-full' : ''}`} 
                             alt="" 
                           />
                           <span className="text-xs font-bold uppercase text-white">{item.name}</span>
@@ -472,20 +600,16 @@ function Statistics() {
                       {modalType === 'player' && (
                         <td className="p-3 hidden sm:table-cell">
                           {item.clubLogo ? (
-                            <img src={item.clubLogo} className="w-6 h-6 object-contain" alt="" title={item.clubId} />
+                            <div className="flex items-center gap-2">
+                              <img src={item.clubLogo} className="w-6 h-6 object-contain" alt="" />
+                              <span className="text-[10px] text-neutral-400 uppercase font-bold">{item.clubName}</span>
+                            </div>
                           ) : <span className="text-[10px] text-neutral-600">FA</span>}
                         </td>
                       )}
-                      <td className="p-3 text-right">
-                        <span className="text-sm font-black text-red-600">{Object.values(item).find(v => v === item[modalData[0] === item ? Object.keys(item).find(k => k === 'goals' || k === 'assists' || !['id','name','photo','clubId','clubLogo','logo'].includes(k)) : ''])}</span> 
-                        {/* Trick to find the value key dynamically in this simple map, effectively we passed the sorted array so we can just display the relevant value.
-                            However, for cleaner code, we should pass the dataKey to the modal.
-                            Let's fix this below by passing dataKey to openFullList or just assuming the component structure.
-                        */}
-                        {/* Fix: Since I didn't pass dataKey to modal state, I'll rely on the caller passing sorted data. 
-                            But to display the value, I need to know WHICH key. 
-                            Let's refactor openFullList to accept dataKey.
-                        */}
+                      <td className="p-3 text-right font-black text-red-500">
+                        {item.displayValue}
+                        {modalUnit && <span className="text-[10px] font-bold text-neutral-400 ml-0.5">{modalUnit}</span>}
                       </td>
                     </tr>
                   ))}
@@ -497,35 +621,6 @@ function Statistics() {
       )}
     </div>
   );
-
-  // Override openFullList to include dataKey for rendering
-  // eslint-disable-next-line no-unused-vars
-  function openFullListWithKey(title, data, type, key, unit) {
-     setModalTitle(title);
-     setModalData(data.map(i => ({...i, displayValue: i[key], unit}))); // Map value to displayValue
-     setModalType(type);
-     setModalOpen(true);
-  }
-}
-
-// Re-implementing the return with the fixed modal logic
-function StatisticsFixed() {
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('overview'); 
-  const [seasons, setSeasons] = useState([]);
-  const [selectedSeason, setSelectedSeason] = useState("");
-  const [matches, setMatches] = useState([]);
-  const [clubs, setClubs] = useState({});
-  const [players, setPlayers] = useState({});
-  
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalTitle, setModalTitle] = useState("");
-  const [modalData, setModalData] = useState([]); // Array of objects with displayValue
-  const [modalType, setModalType] = useState("player");
-
-  // ... Data fetching logic (Same as above) ...
-  // (Repeating the useEffects and useMemo for brevity in this specific block, but in real file it's one component)
-  // Assuming the logic is merged. I will write the FULL final component below.
 }
 
 export default Statistics;

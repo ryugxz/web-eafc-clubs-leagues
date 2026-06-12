@@ -21,6 +21,7 @@
     "react-select": "^5.10.2",
     "recharts": "^3.8.0",
     "sweetalert2": "^11.26.24",
+    "tesseract.js": "^7.0.0",
     "world-countries": "^5.1.0"
   },
   "devDependencies": {

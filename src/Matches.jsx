@@ -142,6 +142,13 @@ function Matches() {
     return date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   };
 
+  const clubsMap = useMemo(() => {
+    return clubs.reduce((acc, club) => {
+      acc[club.id] = club;
+      return acc;
+    }, {});
+  }, [clubs]);
+
   if (loading) return (
     <div style={{ backgroundColor: colors.neutralHighest }} className="min-h-screen flex items-center justify-center">
       <Loader2 className="animate-spin text-red-600" size={48} />
@@ -273,10 +280,10 @@ function Matches() {
                 <div className="px-6 py-5 md:py-7 grid grid-cols-3 items-center">
                   <div className="flex items-center justify-end gap-3 text-right">
                     <span className="text-[12px] md:text-sm font-black uppercase tracking-tight">
-                      {match.homeTeamName}
+                      {clubsMap[match.homeTeamId]?.nameEn || match.homeTeamName}
                     </span>
                     <img
-                      src={match.homeLogo}
+                      src={clubsMap[match.homeTeamId]?.logoUrl || match.homeLogo}
                       alt=""
                       className="w-12 h-12 object-contain group-hover:scale-110 transition-transform"
                     />
@@ -307,12 +314,12 @@ function Matches() {
 
                   <div className="flex items-center justify-start gap-3 text-left">
                     <img
-                      src={match.awayLogo}
+                      src={clubsMap[match.awayTeamId]?.logoUrl || match.awayLogo}
                       alt=""
                       className="w-12 h-12 object-contain group-hover:scale-110 transition-transform"
                     />
                     <span className="text-[12px] md:text-sm font-black uppercase tracking-tight">
-                      {match.awayTeamName}
+                      {clubsMap[match.awayTeamId]?.nameEn || match.awayTeamName}
                     </span>
                   </div>
                 </div>

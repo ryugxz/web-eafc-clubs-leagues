@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { db, auth } from './firebase';
-import { doc, getDoc, updateDoc, arrayRemove, collection, query, where, getDocs, arrayUnion, deleteDoc, runTransaction } from 'firebase/firestore'; 
-import { Users, UserMinus, Shield, ChevronLeft, Check, X, Clock, Star, StarOff } from 'lucide-react'; 
+import { doc, getDoc, updateDoc, arrayRemove, collection, query, where, getDocs, arrayUnion, deleteDoc, runTransaction } from 'firebase/firestore';
+import { Users, UserMinus, Shield, ChevronLeft, Check, X, Clock, Star, StarOff, Camera, Palette, Loader2 } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 
@@ -17,7 +17,13 @@ function CaptainDashboard({ clubId }) {
   const [isViceCaptain, setIsViceCaptain] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
 
-  // 0. ดึงข้อมูลสโมสร
+  // Club Info Editing States
+  const [editClubInfoMode, setEditClubInfoMode] = useState(false);
+  const [editableClubData, setEditableClubData] = useState({});
+  const [logoFile, setLogoFile] = useState(null);
+  const [logoPreview, setLogoPreview] = useState(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
   useEffect(() => {
     const fetchClub = async () => {
       const snap = await getDoc(doc(db, "clubs", id));
@@ -30,11 +36,38 @@ function CaptainDashboard({ clubId }) {
           setIsViceCaptain(data.viceCaptains?.includes(currentUser.uid));
         }
       }
+      // Initialize editableClubData when club data is fetched
+      if (snap.exists()) {
+        const data = snap.data();
+        setEditableClubData({
+          nameEn: data.nameEn || '',
+          shortName: data.shortName || '',
+          stadium: data.stadium || '',
+          logoUrl: data.logoUrl || '',
+          primaryColor: data.primaryColor || '#e11d48',
+          secondaryColor: data.secondaryColor || '#ffffff',
+        });
+        setLogoPreview(data.logoUrl || null);
+      }
     };
     if (id) fetchClub();
   }, [id]);
 
-  // 1. ดึงข้อมูลคำขอเข้าทีม
+  // Update editableClubData when club changes (e.g., after saving)
+  useEffect(() => {
+    if (club) {
+      setEditableClubData({
+        nameEn: club.nameEn || '',
+        shortName: club.shortName || '',
+        stadium: club.stadium || '',
+        logoUrl: club.logoUrl || '',
+        primaryColor: club.primaryColor || '#e11d48',
+        secondaryColor: club.secondaryColor || '#ffffff',
+      });
+      setLogoPreview(club.logoUrl || null);
+    }
+  }, [club]);
+
   useEffect(() => {
     const fetchRequests = async () => {
       try {
@@ -68,7 +101,6 @@ function CaptainDashboard({ clubId }) {
     if (id) fetchRequests();
   }, [id]);
 
-  // 2. ดึงข้อมูลสมาชิกปัจจุบัน (Squad Members)
   useEffect(() => {
     const fetchMembers = async () => {
       try {
@@ -108,7 +140,6 @@ function CaptainDashboard({ clubId }) {
 
   const handleAccept = async (request) => {
     try {
-      // ใช้ Transaction เพื่อความปลอดภัยในการอัปเดตทั้ง 2 Collection
       await runTransaction(db, async (transaction) => {
         const clubRef = doc(db, "clubs", id);
         const playerRef = doc(db, "players", request.userId);
@@ -130,7 +161,6 @@ function CaptainDashboard({ clubId }) {
       });
 
       setRequests(prev => prev.filter(r => r.id !== request.id));
-      // อัปเดตสมาชิกในเครื่องทันทีไม่ต้องโหลดหน้าใหม่
       const playerSnap = await getDoc(doc(db, "players", request.userId));
       if (playerSnap.exists()) {
         setMembers(prev => [...prev, { uid: request.userId, name: request.userName, photo: request.userPhoto, position: playerSnap.data().position || "N/A" }]);
@@ -154,7 +184,7 @@ function CaptainDashboard({ clubId }) {
 
     const clubRef = doc(db, "clubs", id);
     const playerRef = doc(db, "players", member.uid);
-    let wasVC = false; // ย้ายออกมาไว้นอก Transaction เพื่อใช้อัปเดต State
+    let wasVC = false;
 
     try {
       await runTransaction(db, async (transaction) => {
@@ -171,7 +201,7 @@ function CaptainDashboard({ clubId }) {
         // ตรวจสอบว่าไม่ได้แต่งตั้งกัปตัน (ตัวเอง) เป็นรองกัปตัน
         if (member.uid === clubData.ownerId) throw new Error("กัปตันทีมไม่จำเป็นต้องเป็นรองกัปตัน");
 
-        // เปลี่ยนมาตรวจสอบจากรายชื่อสมาชิกใน Club Doc แทน (ซึ่งเป็น Source of Truth ที่แม่นยำกว่าในจุดนี้)
+        // เปลี่ยนมาตรวจสอบจากรายชื่อสมาชิกใน Club แทน
         const isMemberInClubDoc = clubData.members?.includes(member.uid);
         if (!isMemberInClubDoc && playerDocData.clubId !== id) {
           throw new Error(`ไม่สามารถจัดการสิทธิ์ได้เนื่องจากข้อมูลนักเตะไม่ตรงกับสโมสร (Player Club: ${playerDocData.clubId || 'None'})`);
@@ -210,6 +240,80 @@ function CaptainDashboard({ clubId }) {
     } catch (e) { 
       console.error("Toggle VC Error:", e);
       Swal.fire({ icon: 'error', text: e.message || "เกิดข้อผิดพลาดในการอัปเดตสิทธิ์", background: '#0f1113', color: '#fff' });
+    }
+  };
+
+  const handleLogoChange = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      if (logoPreview) URL.revokeObjectURL(logoPreview);
+      setLogoPreview(URL.createObjectURL(file));
+      setLogoFile(file);
+    }
+  };
+
+  const handleUpdateClubInfo = async (e) => {
+    e.preventDefault();
+    if (!isOwner && !isViceCaptain) {
+      Swal.fire({ icon: 'error', text: "คุณไม่มีสิทธิ์แก้ไขข้อมูลสโมสร", background: '#0f1113', color: '#fff' });
+      return;
+    }
+
+    setUploadingLogo(true);
+    try {
+      let newLogoUrl = editableClubData.logoUrl;
+
+      if (logoFile) {
+        const cloudName = "dskqfmmgm";
+        const uploadPreset = "eafc_profile_club_uploads";
+        const formData = new FormData();
+        formData.append("file", logoFile);
+        formData.append("upload_preset", uploadPreset);
+
+        const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, { method: "POST", body: formData });
+        if (!response.ok) throw new Error("Logo upload failed");
+        const data = await response.json();
+        newLogoUrl = data.secure_url;
+      }
+
+      const clubRef = doc(db, "clubs", id);
+      await updateDoc(clubRef, {
+        nameEn: editableClubData.nameEn,
+        shortName: editableClubData.shortName,
+        stadium: editableClubData.stadium,
+        logoUrl: newLogoUrl,
+        primaryColor: editableClubData.primaryColor,
+        secondaryColor: editableClubData.secondaryColor,
+        updatedAt: new Date()
+      });
+
+      // Update local club state and reset editing states
+      setClub(prev => ({
+        ...prev,
+        ...editableClubData,
+        logoUrl: newLogoUrl,
+        name: editableClubData.nameEn // Ensure 'name' is also updated if used elsewhere
+      }));
+      setEditClubInfoMode(false);
+      setLogoFile(null);
+      setLogoPreview(newLogoUrl); // Update preview to new URL
+
+      Swal.fire({
+        icon: 'success',
+        title: 'Updated!',
+        text: 'Club information updated successfully!',
+        background: '#0f1113',
+        color: '#fff',
+        confirmButtonColor: '#dc2626'
+      });
+
+      // navigate('/clubs');
+
+    } catch (e) {
+      console.error("Error updating club info:", e);
+      Swal.fire({ icon: 'error', text: e.message || "Failed to update club information.", background: '#0f1113', color: '#fff' });
+    } finally {
+      setUploadingLogo(false);
     }
   };
 
@@ -286,8 +390,130 @@ function CaptainDashboard({ clubId }) {
       </button>
 
       <h2 className="text-2xl font-black uppercase mb-6 flex items-center gap-3">
-        <Shield className="text-red-600" /> Captain Control Panel
+        Captain Control Panel
       </h2>
+
+      {/* Club Information Section */}
+      {(isOwner || isViceCaptain) && (
+        <div className="mb-10 bg-[#1a1c1e] p-6 border border-white/5 shadow-lg">
+          <div className="flex justify-between items-center mb-6">
+            <h3 className="text-sm font-bold text-red-600 uppercase tracking-[0.3em] flex items-center gap-2">
+              Club Information
+            </h3>
+            <button
+              onClick={() => setEditClubInfoMode(!editClubInfoMode)}
+              className="px-4 py-2 text-[10px] font-black uppercase tracking-widest bg-red-600 hover:bg-red-700 text-white transition-colors"
+            >
+              {editClubInfoMode ? 'Cancel Edit' : 'Edit Club Info'}
+            </button>
+          </div>
+
+          {editClubInfoMode ? (
+            <form onSubmit={handleUpdateClubInfo} className="space-y-6">
+              {/* Logo Upload */}
+              <div className="flex flex-col items-center justify-center border-2 border-dashed border-white/10 py-6 rounded-sm bg-black/20 relative group">
+                <input type="file" accept="image/*" onChange={handleLogoChange} className="absolute inset-0 opacity-0 cursor-pointer" />
+                {logoPreview ? (
+                  <img src={logoPreview} className="w-24 h-24 object-contain" alt="Logo Preview" />
+                ) : (
+                  <div className="text-center">
+                    <Camera className="mx-auto text-gray-500 group-hover:text-red-600 mb-2" size={32} />
+                    <p className="text-[10px] font-bold uppercase text-gray-500">Upload Club Logo</p>
+                  </div>
+                )}
+              </div>
+
+              {/* Input Fields */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Club Name (EN Only)</label>
+                  <input
+                    type="text"
+                    name="nameEn"
+                    value={editableClubData.nameEn}
+                    onChange={(e) => setEditableClubData({ ...editableClubData, nameEn: e.target.value.replace(/[^a-zA-Z0-9 ]/g, '') })}
+                    className="w-full bg-neutral-highest border border-white/10 px-3 py-2 text-white font-bold outline-none focus:border-red-600 transition"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Short Name (3 Letters)</label>
+                  <input
+                    type="text"
+                    name="shortName"
+                    maxLength={3}
+                    value={editableClubData.shortName}
+                    onChange={(e) => setEditableClubData({ ...editableClubData, shortName: e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() })}
+                    className="w-full bg-neutral-highest border border-white/10 px-3 py-2 text-white font-bold outline-none focus:border-red-600 transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Stadium</label>
+                <input
+                  type="text"
+                  name="stadium"
+                  value={editableClubData.stadium}
+                  onChange={(e) => setEditableClubData({ ...editableClubData, stadium: e.target.value.replace(/[^a-zA-Z0-9 ]/g, '') })}
+                  className="w-full bg-neutral-highest border border-white/10 px-3 py-2 text-white font-bold outline-none focus:border-red-600 transition"
+                />
+              </div>
+
+              {/* Color Pickers */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Primary Color</label>
+                  <input
+                    type="color"
+                    value={editableClubData.primaryColor}
+                    onChange={(e) => setEditableClubData({ ...editableClubData, primaryColor: e.target.value })}
+                    className="w-full h-10 bg-neutral-highest border border-white/10 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-gray-400 mb-1">Secondary Color</label>
+                  <input
+                    type="color"
+                    value={editableClubData.secondaryColor}
+                    onChange={(e) => setEditableClubData({ ...editableClubData, secondaryColor: e.target.value })}
+                    className="w-full h-10 bg-neutral-highest border border-white/10 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={uploadingLogo}
+                className="w-full bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-sm text-[11px] font-black uppercase tracking-widest transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+              >
+                {uploadingLogo ? <Loader2 className="animate-spin" size={16} /> : <Check size={16} />}
+                Save Club Info
+              </button>
+            </form>
+          ) : (
+            // Display current club info (read-only)
+            <div className="space-y-4">
+              <div className="flex items-center gap-4">
+                <img src={club?.logoUrl || defaultProfile} alt="Club Logo" className="w-20 h-20 object-contain border border-white/10 p-1" />
+                <div>
+                  <p className="text-xl font-black uppercase">{club?.nameEn}</p>
+                  <p className="text-sm text-neutral-400">{club?.stadium}</p>
+                </div>
+              </div>
+              <div className="flex gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black uppercase text-gray-400">Primary:</span>
+                  <div className="w-6 h-6 rounded-full border border-white/10" style={{ backgroundColor: club?.primaryColor }}></div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black uppercase text-gray-400">Secondary:</span>
+                  <div className="w-6 h-6 rounded-full border border-white/10" style={{ backgroundColor: club?.secondaryColor }}></div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* --- Pending Requests Section --- */}
       <div className="mb-10">
